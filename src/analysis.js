@@ -1,0 +1,164 @@
+import { epoch } from './metrics.js';
+
+const identity = row => `${row.kind}|${row.subject}|${row.ap}|${row.band}`;
+export const rules=[
+  ['radio','busy','busy','high','Sustained channel congestion','Compare a wired control with affected clients. Inspect neighboring channel activity before changing channel settings.'],
+  ['radio','retry','retry','high','Radio retransmissions are elevated','Compare retry changes with channel busy and client RSSI.'],
+  ['client','retry','retry','high','Client retransmissions are elevated','Inspect this device’s signal, band, and AP, then compare other clients on the same AP.'],
+  ['client','rssi','weak','low','Weak client signal','Compare RSSI at the same band and AP after adjusting placement.'],
+  ['system','cpu','cpu','high','Sustained router CPU load','Compare the router resource and wired probe histories over the same interval.'],
+  ['system','memory','memory','high','Sustained router memory use','Review system log events and memory trends before changing services.'],
+  ['probe','latency','latency','high','Elevated response time','Compare the target with a wired control using the same probe method.'],
+  ['probe','loss','loss','high','ICMP packet loss','Check an application or TCP probe for the same device if it may sleep or limit ICMP.'],
+  ['mesh','rssi','backhaulRssi','low','Weak backhaul signal','Check the node location and compare a wired or alternate backhaul if available.'],
+  ['mesh','throughput','backhaulMbps','high','Backhaul traffic crossed its configured threshold','Compare the measured traffic with the link capacity and check for correlated probe degradation.'],
+];
+const reading=(row,key)=>key==='throughput'
+  ? Number.isFinite(row.values.txMbps)&&Number.isFinite(row.values.rxMbps)?row.values.txMbps+row.values.rxMbps:undefined
+  : row.values[key];
+const print=value=>Number.isFinite(value)?Number(value.toFixed(2)).toString():'—';
+const label=(row,names)=> names.get(row.subject)?.name || row.meta.name || row.meta.apName || row.subject;
+
+export function observations(store,config,now=epoch(),subject='') {
+  const rows=store.raw(now-900,now,undefined,subject,15000);
+  const grouped=new Map();
+  const names=store.devices();
+  for (const row of rows) {
+    const key=identity(row);
+    grouped.set(key,[...(grouped.get(key) ?? []),row].slice(-32));
+  }
+  const observations=[];
+  const affected=new Map();
+  const min=Math.ceil(config.thresholds.sustained);
+  for (const records of grouped.values()) {
+    const last=records.at(-1);
+    const interval=(config.intervals[last.kind] ?? config.intervals.client)/1000;
+    if (now-last.ts>Math.max(180,interval*2.1)) continue;
+    for (const [kind,key,setting,direction,title,action] of rules) {
+      if (last.kind!==kind) continue;
+      if (key==='throughput' && last.meta.iface!=='BH') continue;
+      const lastReadings=records.filter(row=>Number.isFinite(reading(row,key))).slice(-min);
+      if (lastReadings.length<min || now-lastReadings.at(-1).ts>Math.max(150,interval*2.1)
+        || lastReadings.some((row,i)=>i && row.ts-lastReadings[i-1].ts>Math.max(150,interval*2.2))) continue;
+      const values=lastReadings.map(row=>reading(row,key));
+      const limit=config.thresholds[setting];
+      if (!values.every(value=>direction==='low'?value<=limit:value>=limit)) continue;
+      observations.push({title,level:'Observed threshold',confidence:'Measured',
+        evidence:`${label(last,names)}${last.band?' · '+last.band:''} · ${min} samples from ${print(Math.min(...values))} to ${print(Math.max(...values))} (threshold ${print(limit)}).`,action,
+        subject:last.subject,kind,key});
+      if (kind==='client' && key==='retry') {
+        const clients=affected.get(last.band) ?? new Set();
+        clients.add(last.subject);
+        affected.set(last.band,clients);
+      }
+    }
+    if (last.kind==='probe' && records.slice(-min).length>=min
+      && records.slice(-min).every(row=>row.values.success===0)) {
+      observations.push({title:'Repeated probe failures',level:'Observed threshold',confidence:'Measured',
+        evidence:`${last.subject} · ${min} consecutive ${last.meta.method?.toUpperCase()} probe failures.`,
+        action:'Compare a wired target and verify whether the device accepts this probe method.',subject:last.subject,kind:'probe'});
+    }
+  }
+  for (const [band,clients] of affected) if (clients.size>=2) observations.unshift({
+    title:'Several clients show elevated retries',level:'Possible contributing factor',confidence:'Moderate',
+    evidence:`${clients.size} clients on ${band} crossed the retry threshold during the recent window.`,
+    action:'Compare channel busy and overlapping activity against the same client RSSI trends.',
+  });
+  const events=store.eventList(now-900,now,500,subject);
+  const movement=Map.groupBy(events.filter(event=>event.type==='roam'),e=>e.subject);
+  for (const [mac,list] of movement) if (list.length>=config.thresholds.roam) observations.push({
+    title:'Frequent AP changes',level:'Observed event',confidence:'Measured',subject:mac,kind:'client',
+    evidence:`${names.get(mac)?.name || mac} moved between access points ${list.length} times in 15 minutes.`,
+    action:'Check signal at both access points and look for backhaul or coverage changes at the same times.',
+  });
+  for (const [types,title,action] of [
+    [['disappearance'],'Missing clients','Review the association and probe history for the affected clients.'],
+    [['backhaul-gap'],'AiMesh telemetry gap','Check the node’s reachability and the wired or wireless backhaul.'],
+    [['radio-reset','driver-disconnect','dfs-log','system-warning'],'Driver or system events','Check the incident timeline for affected interfaces and repeated reason codes.'],
+  ]) {
+    const relevant=events.filter(event=>types.includes(event.type));
+    if (relevant.length) observations.push({title,level:'Observed event',confidence:'Measured',
+      evidence:`${relevant.length} event${relevant.length===1?'':'s'} in 15 minutes. ${relevant[0].detail}`,action});
+  }
+  return observations.slice(0,24);
+}
+const comparisons=[
+  ['radio','busy','Channel busy',12],['radio','noise','Noise floor',4],['radio','obss','Overlapping BSS airtime',12],
+  ['radio','retry','Radio retries per TX frame',.08],['radio','rxError','Radio receive errors per second',.6],
+  ['radio','phyError','PHY errors per second',.6],['radio','txFail','Radio failed transmissions per second',.3],
+  ['radio','clients','Associated client count',3],['radio','txAirtime','TX airtime',12],
+  ['system','cpu','Router CPU',12],['system','memory','Router memory',7],
+  ['probe','loss','ICMP loss',8],['probe','latency','Probe latency',15],
+  ['client','rssi','Client RSSI',5],['client','snr','Client estimated SNR',5],
+  ['client','txRate','Client TX PHY rate',12],['client','rxRate','Client RX PHY rate',12],
+  ['client','rxError','Client decrypt failures per second',.3],
+  ['client','retry','Client retries per packet',.1],['client','txFail','Client failed transmissions per second',.3],
+  ['client','txMbps','Client TX traffic',.35],['client','rxMbps','Client RX traffic',.35],
+  ['mesh','txMbps','AiMesh interface TX',.15],['mesh','rxMbps','AiMesh interface RX',.15],
+  ['mesh','clients','AiMesh client count',3],['mesh','rssi','Backhaul RSSI',5],
+];
+const relevantBand = (incident, row) => !row.band || row.band==='Ethernet'
+  || !['2.4 GHz','5 GHz'].includes(incident.band) || row.band===incident.band;
+
+export function incidentAnalysis(store,incident,now=epoch()) {
+  const begin=incident.start, end=Math.max(begin+1,(incident.end ?? now)+1);
+  const baselineEnd=begin-incident.before_s, baselineStart=baselineEnd-incident.baseline_s;
+  const previousStart=begin-incident.before_s, afterEnd=incident.end===null?now:Math.min(now,incident.end+incident.after_s);
+  const results=[];
+  const labelByAp=new Map([...store.recent('radio'),...store.recent('mesh')].map(r=>[r.ap,r.meta.apName || r.ap]));
+  const labels=store.devices();
+  const probes=new Map(store.recent('probe').map(r=>[r.subject,r.meta]));
+  for (const [kind,key,title,floor] of comparisons) {
+    const baseline=store.summary(kind,key,baselineStart,baselineEnd, '', '', '', true, incident.id);
+    const observed=store.summary(kind,key,begin,end);
+    const prev=store.summary(kind,key,previousStart,begin);
+    const after=incident.end===null ? [] : store.summary(kind,key,incident.end+1,afterEnd+1);
+    const identify=row=>[row.subject,row.ap,row.band].join('|');
+    const maps=[baseline,prev,after].map(rows=>new Map(rows.map(row=>[identify(row),row])));
+    for (const row of observed) {
+      if (!relevantBand(incident,row)) continue;
+      if (kind==='client' && incident.devices.length && !incident.devices.includes(row.subject)) continue;
+      const [b,p,a]=maps.map(map=>map.get(identify(row)));
+      const change=b ? row.avg-b.avg : undefined;
+      const confidence=row.n>=10 && b?.n>=10 ? 'Moderate'
+        : row.n>=3 && b?.n>=3 ? 'Limited' : 'Insufficient';
+      const score=Number.isFinite(change)?Math.abs(change)/floor:0;
+      results.push({kind,key,title,subject:row.subject,ap:row.ap,band:row.band,score,confidence,
+        label:labels.get(row.subject)?.name || (kind==='radio'?labelByAp.get(row.ap):null) || row.subject,
+        before:p?.avg,baseline:b?.avg,during:row.avg,after:a?.avg,n:row.n,baselineCount:b?.n ?? 0,change});
+    }
+  }
+  const events=store.eventList(previousStart,afterEnd,600);
+  const interesting=events.filter(e=>e.type!=='system-log' && relevantBand(incident,e));
+  const factors=[];
+  const covered=results.filter(r=>r.score>=1 && r.confidence!=='Insufficient');
+  const busy=covered.find(r=>r.key==='busy' && r.change>0);
+  const retry=covered.find(r=>r.key==='retry' && r.change>0 && (!busy || r.band===busy.band));
+  if (busy && retry) factors.push({
+    title:'Contention or interference may have contributed',level:'Possible contributing factor',
+    confidence:busy.confidence==='Moderate' && retry.confidence==='Moderate'?'Moderate':'Limited',
+    evidence:`${busy.band} channel busy rose from ${print(busy.baseline)}% to ${print(busy.during)}% and retries rose on the same band.`,
+    action:'Compare other clients on that band and inspect nearby channel activity during another disturbance.',
+  });
+  const wired=results.filter(r=>r.kind==='probe' && ['loss','latency'].includes(r.key) &&
+    r.confidence!=='Insufficient' && probes.get(r.subject)?.group==='wired');
+  const wireless=covered.find(r=>r.kind==='probe' && ['loss','latency'].includes(r.key) &&
+    r.change>0 && probes.get(r.subject)?.group==='wireless');
+  if (wireless && wired.length) factors.push({
+    title:wired.some(r=>r.score>=1 && r.change>0)?'Wired and Wi-Fi probes also degraded':'Degradation was concentrated on Wi-Fi probes',
+    level:'Statistical comparison',confidence:'Limited',
+    evidence:`${wireless.label} changed by ${print(wireless.change)} in its ${wireless.title.toLowerCase()} reading. ${wired.length} wired measurements covered the same comparison.`,
+    action:'Check several matched probe windows and the system or upstream link before attributing a cause.',
+  });
+  const mesh=interesting.find(row=>row.ts>=begin && row.ts<end && ['backhaul-gap','backhaul-reconnect'].includes(row.type));
+  if (mesh) factors.push({title:'AiMesh telemetry changed during the incident',level:'Observed event',confidence:'Measured',
+    evidence:mesh.detail,action:'Check the node and compare its AP clients against clients on the main router.'});
+  if (!factors.length && covered.length) {
+    const change=covered.sort((a,b)=>b.score-a.score)[0];
+    factors.push({title:`${change.title} deviated from baseline`,level:'Statistical comparison',confidence:change.confidence,
+      evidence:`${change.label} moved from ${print(change.baseline)} to ${print(change.during)} over the sampled periods.`,
+      action:'Check whether related metrics and multiple devices show the same pattern across incidents.'});
+  }
+  return {begin,end,baselineStart,baselineEnd,from:previousStart,to:Math.max(begin+1,afterEnd),
+    results:results.sort((a,b)=>b.score-a.score || b.n-a.n),events:interesting,factors};
+}

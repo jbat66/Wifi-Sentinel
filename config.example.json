@@ -1,0 +1,27 @@
+{
+  "timezone": "America/Denver",
+  "router": {
+    "host": "192.168.1.2",
+    "user": "admin",
+    "port": 22,
+    "name": "Main router",
+    "identity": "/run/ssh/router_key",
+    "knownHosts": "/run/ssh/known_hosts",
+    "bss": ["wl0", "wl0.1", "wl0.2", "wl0.4", "wl1", "wl1.1", "wl1.2"]
+  },
+  "intervals": { "radio": 10, "client": 30, "system": 30, "mesh": 30, "log": 30, "probe": 30 },
+  "retention": { "raw": 7, "minute": 30, "fiveMinute": 90, "hour": 365 },
+  "incidents": { "beforeMinutes": 15, "afterMinutes": 15, "baselineMinutes": 60 },
+  "thresholds": {
+    "busy": 75, "weak": -72, "retry": 0.25, "cpu": 85, "memory": 85,
+    "latency": 80, "loss": 10, "roam": 3, "sustained": 3, "backhaulMbps": 90, "backhaulRssi": -72
+  },
+  "rawLimit": 32768,
+  "apNames": {},
+  "devices": [],
+  "probes": [
+    { "label": "Wired gateway", "host": "192.168.1.1", "method": "icmp", "group": "wired", "enabled": false },
+    { "label": "Wireless camera", "host": "192.168.1.53", "method": "rtsp", "port": 554,
+      "path": "/stream", "group": "wireless", "enabled": false }
+  ]
+}

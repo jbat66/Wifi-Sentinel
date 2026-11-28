@@ -1,0 +1,433 @@
+import { bands, epoch, metrics, severities, symptoms } from './metrics.js';
+import { incidentAnalysis, observations } from './analysis.js';
+import { readTime, stamp, timeField } from './time.js';
+
+export const escape = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+const h=escape;
+export const fmt=(value,unit='',places=1)=>Number.isFinite(value)
+  ? `${Number(value.toFixed(places)).toLocaleString('en-US')}${unit==='%'?'%':unit?' '+unit:''}` : '—';
+const symbol = (name) => {
+  const paths={
+    overview:'M3 10h7V3H3zm11 11h7v-8h-7zm-11 0h7v-7H3zm11-18v6h7V3z',
+    history:'M3 3v18h18M7 15l4-5 4 3 5-7',
+    clients:'M4 4h16v11H4zm4 16h8m-4-5v5',
+    incidents:'M12 3 2 20h20zm0 6v5m0 3v.1',
+    storage:'M3 6c0-2 4-3 9-3s9 1 9 3-4 3-9 3-9-1-9-3v12c0 2 4 3 9 3s9-1 9-3V6M3 12c0 2 4 3 9 3s9-1 9-3',
+    wifi:'M2 9a16 16 0 0 1 20 0m-16 4a10 10 0 0 1 12 0m-8 4a4 4 0 0 1 4 0m-2 4v.1',
+    report:'M12 5v14M5 12h14',
+  };
+  return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name] ?? paths.wifi}"/></svg>`;
+};
+const section=(heading,content,extra='')=>`<section class="panel ${extra}"><h2>${h(heading)}</h2>${content}</section>`;
+const pill=(text,tone='')=>`<span class="pill ${tone}">${h(text)}</span>`;
+const token=ctx=>`<input type="hidden" name="csrf" value="${h(ctx.csrf)}">`;
+const report=ctx=>`<form method="post" action="/incidents/report">${token(ctx)}<button class="primary" type="submit">${symbol('report')}Report Network Problem</button></form>`;
+const option=(val,caption,active)=>`<option value="${h(val)}"${val===active?' selected':''}>${h(caption)}</option>`;
+const checkbox = (name,value,caption,yes)=>`<label class="choice"><input type="checkbox" name="${h(name)}" value="${h(value)}"${yes?' checked':''}>${h(caption)}</label>`;
+const link=(href,caption,style='')=>`<a${style?` class="${style}"`:''} href="${h(href)}">${h(caption)}</a>`;
+const empty=(message='Waiting for data.')=>`<p class="empty">${h(message)}</p>`;
+const top=(title,description,action='')=>`<header class="page-head"><div><h1>${h(title)}</h1><p>${h(description)}</p></div>${action}</header>`;
+const query=(path,params)=>`${path}?${new URLSearchParams(Object.entries(params).filter(([,value])=>value!=='' && value!==undefined && value!==null))}`;
+const detailUrl=mac=>`/clients/${encodeURIComponent(mac)}`;
+const incidentUrl=id=>`/incidents/${id}`;
+const tierInfo = 'Older data uses stored averages. Missing measurements appear as gaps.';
+const freshness = (source,ctx,now=epoch()) => {
+  const row=ctx.store.collection().find(r=>r.source===source);
+  const limit=Math.max(90,(ctx.config.intervals[source] ?? 30000)*2.2/1000);
+  return {row, ok:!!row?.succeeded && now-row.succeeded<=limit && !row.error};
+};
+const freshAge=(ctx,key,min=90)=>Math.max(min,(ctx.config.intervals[key] ?? 30000)*2.2/1000);
+const apNames=store=>new Map(['radio','client','mesh'].flatMap(k=>store.recent(k).map(row=>[row.ap,row.meta.apName || row.ap])).filter(([key])=>key));
+function statusText(ctx) {
+  if (ctx.config.mode==='demo') return {label:'Simulation',tone:'warn'};
+  const statuses=ctx.store.collection();
+  if (!statuses.length) return {label:'Starting collection',tone:'neutral'};
+  const relevant=['radio','client','system','mesh','log'];
+  return relevant.every(key=>freshness(key,ctx).ok)
+    ? {label:'Collecting live',tone:'good'} : {label:'Collection degraded',tone:'warn'};
+}
+export function layout(ctx,title,tab,content) {
+  const status=statusText(ctx);
+  const nav=[['overview','Overview','/'],['history','History','/history'],['clients','Clients','/clients'],
+    ['incidents','Incidents','/incidents'],['storage','Storage','/storage']];
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${h(title)} · WiFi Sentinel</title><link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
+<body><aside class="rail"><a href="/" class="brand"><span>${symbol('wifi')}</span><strong>WiFi Sentinel</strong></a>
+<nav aria-label="Main navigation">${nav.map(([key,name,path])=>`<a href="${path}"${tab===key?' aria-current="page"':''}>${symbol(key)}${h(name)}</a>`).join('')}</nav>
+<div class="rail-foot">${pill(status.label,status.tone)}<span>${h(ctx.config.zone.replaceAll('_',' '))}</span></div></aside>
+<main class="main">${content}<footer>WiFi Sentinel <span>${h(status.label)}</span></footer></main>
+<div class="chart-tooltip" hidden role="status"></div></body></html>`;
+}
+function table(headers,rows,attribute='') {
+  return `<div class="table-scroll"><table ${attribute}><thead><tr>${headers.map(c=>`<th scope="col">${h(c)}</th>`).join('')}</tr></thead>
+<tbody>${rows.map(row=>`<tr>${row.map(c=>`<td>${c ?? '—'}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+function stat(label,value,caption,style='') {
+  return `<div class="stat ${style}"><span class="stat-label">${h(label)}</span><strong>${h(value)}</strong><span class="stat-foot">${h(caption)}</span></div>`;
+}
+const palette=['#087d69','#5167bd','#b75934','#147f9c','#873d7b','#667d25','#9a7018','#647084'];
+const seriesKey = row => `${row.subject}|${row.ap}|${row.band}`;
+function chart(ctx,{rows,from,to,unit='',title,markers=[],summary='',gap=50,min,max}) {
+  if (!rows.length && !markers.length) return `<div class="chart-empty">${empty('No measurements in this time range.')}</div>`;
+  const all = rows.map(r=>r.y);
+  const floor=min ?? (all.length?Math.min(...all):0);
+  const ceiling=max ?? (all.length?Math.max(...all):1);
+  const pad=floor===ceiling?Math.max(Math.abs(floor)*.08,1):Math.max((ceiling-floor)*.08,.06);
+  const lo=min ?? floor-pad, hi=max ?? ceiling+pad;
+  const [left,topY,width,height]=[63,15,813,175];
+  const x=ts=>left+(Math.min(to,Math.max(from,ts))-from)/(to-from||1)*width;
+  const y=v=>topY+height-(Math.min(hi,Math.max(lo,v))-lo)/(hi-lo||1)*height;
+  const timeFormat=new Intl.DateTimeFormat('en-US',to-from>86400?{
+    timeZone:ctx.config.zone,month:'short',day:'numeric',...(to-from<345600?{hour:'numeric'}:{}),
+  }:{timeZone:ctx.config.zone,hour:'numeric',minute:'2-digit'});
+  const sets=[...Map.groupBy(rows,seriesKey).entries()].slice(0,8);
+  const names=apNames(ctx.store);
+  const ids=ctx.store.devices();
+  const label=row=>row.label || (ids.get(row.subject)?.name || (row.band && row.subject.startsWith('wl')?
+    `${names.get(row.ap) ?? row.ap} · ${row.band}`:row.subject)+(row.band && !row.subject.startsWith('wl') && row.ap?
+    ` · ${names.get(row.ap) ?? row.ap} ${row.band}`:''));
+  const ticks=Array.from({length:5},(_,i)=>{
+    const v=lo+(hi-lo)*i/4, py=y(v);
+    const t=from+(to-from)*i/4, px=x(t);
+    return `<line x1="${left}" y1="${py}" x2="${left+width}" y2="${py}" class="gridline"/>
+      <text x="${left-9}" y="${py+4}" text-anchor="end">${h(fmt(v,unit,1))}</text>
+      <text x="${px}" y="216" text-anchor="${i===0?'start':i===4?'end':'middle'}">${h(timeFormat.format(t*1000))}</text>`;
+  }).join('');
+  const brands=sets.map(([,data],i)=>{
+    const segments=[[]];
+    const thisGap=Math.max(gap,(to-from)/180);
+    let previous;
+    for (const item of data) {
+      if (previous && item.x-previous.x>thisGap) segments.push([]);
+      segments.at(-1).push(item);
+      previous=item;
+    }
+    const color=palette[i];
+    const plots=segments.map(group=>{
+      const d=group.map((p,index)=>`${index?'L':'M'}${x(p.x).toFixed(1)},${y(p.y).toFixed(1)}`).join(' ');
+      return group.length===1?`<circle cx="${x(group[0].x)}" cy="${y(group[0].y)}" r="3" fill="${color}"/>`
+        :`<path d="${d}" fill="none" stroke="${color}" stroke-width="2.4" vector-effect="non-scaling-stroke"/>`;
+    }).join('');
+    const points=data.map(p=>`<circle class="chart-point" cx="${x(p.x).toFixed(1)}" cy="${y(p.y).toFixed(1)}" r="5"
+      data-tip="${h(`${label(p)} · ${stamp(p.x,ctx.config.zone)} · ${fmt(p.y,unit,2)}`)}"><title>${h(fmt(p.y,unit,2))}</title></circle>`).join('');
+    return {plots,points,name:label(data[0]),color};
+  });
+  const relevant=markers.filter(m=>m.start<=to && (m.end ?? to)>=from).slice(0,24);
+  const shade=relevant.map(m=>{
+    const start=x(m.start), end=x(m.end ?? to);
+    return `<rect fill="#edb293" opacity=".21" x="${start}" y="${topY}" width="${Math.max(2,end-start)}" height="${height}"/>`;
+  }).join('');
+  const marks=relevant.map(m=>{
+    const pos=x(m.start);
+    return `<a class="chart-marker" href="${incidentUrl(m.id)}" aria-label="Open incident ${m.id}"><title>${h(m.description || `Incident ${m.id}`)}</title>
+      <line x1="${pos}" y1="${topY}" x2="${pos}" y2="${topY+height}" stroke="#b75031" stroke-dasharray="5 5"/>
+      <rect x="${pos-7}" y="${topY}" width="14" height="16" rx="3" fill="#b75031"/></a>`;
+  }).join('');
+  return `<figure class="chart"><div class="chart-body"><svg viewBox="0 0 894 228" role="img" aria-label="${h(title)}">
+    ${ticks}${shade}${brands.map(b=>b.plots).join('')}${brands.map(b=>b.points).join('')}${marks}</svg></div>
+    <figcaption>${brands.map((b,i)=>`<span><i class="swatch swatch-${i}"></i>${h(b.name)}</span>`).join('')}
+    ${relevant.length?'<span><i class="swatch incident-swatch"></i>Incident</span>':''}</figcaption>
+    ${summary?`<p class="muted chart-note">${h(summary)}</p>`:''}</figure>`;
+}
+function getSeries(ctx,kind,key,from,to,filters={},raw=false) {
+  return ctx.store.series(kind,key,from,to,filters,ctx.config.retention,raw);
+}
+const durationRanges={'15m':900,'1h':3600,'6h':21600,'24h':86400,'7d':604800,'30d':2592000,'90d':7776000,'1y':31536000};
+export function timeRange(ctx,params,defaultRange='1h') {
+  const range=params.get('range') ?? defaultRange;
+  const now=epoch();
+  if (range==='custom') {
+    const from=readTime(params.get('from')),to=readTime(params.get('to'));
+    if (!(to>from) || to-from>366*86400 || to>now+86400) return {range:'1h',from:now-3600,to:now,error:'Enter an ordered range of up to 366 days with numeric offsets.'};
+    return {range,from,to};
+  }
+  const choice=Object.hasOwn(durationRanges,range)?range:defaultRange;
+  return {range:choice,from:now-durationRanges[choice],to:now};
+}
+const rangeLabels={'15m':'Last 15 minutes','1h':'Last hour','6h':'Last 6 hours','24h':'Last 24 hours','7d':'Last 7 days',
+  '30d':'Last 30 days','90d':'Last 90 days','1y':'Last year',custom:'Custom time range'};
+const rangeInputs=(ctx,range)=>`<label>Time range<select name="range">${Object.entries(rangeLabels).map(([id,l])=>option(id,l,range.range)).join('')}</select></label>
+  <label class="custom-time">From <input name="from" value="${h(timeField(range.from,ctx.config.zone))}" maxlength="28"></label>
+  <label class="custom-time">To <input name="to" value="${h(timeField(range.to,ctx.config.zone))}" maxlength="28"></label>`;
+function observationCards(list) {
+  return list.length?`<div class="observations">${list.map(o=>`<article class="observation">
+    <div class="eyebrow">${h(o.level)} · ${h(o.confidence)}</div><h3>${o.kind==='client' && o.subject?link(detailUrl(o.subject),o.title):h(o.title)}</h3>
+    <p>${h(o.evidence)}</p><p class="recommendation">${h(o.action)}</p></article>`).join('')}</div>`
+    :empty('No sustained conditions crossed the configured thresholds in this window.');
+}
+function showEvents(ctx,events) {
+  return events.length?table(['Time','Event','Details'],events.map(e=>[
+    h(stamp(e.ts,ctx.config.zone)),h(e.type.replaceAll('-',' ')),h(e.detail),
+  ])):empty('No matching events in this time range.');
+}
+function incidentsList(ctx,rows,compact=false) {
+  return rows.length?`<div class="feed">${rows.slice(0,compact?6:100).map(r=>`<a href="${incidentUrl(r.id)}" class="feed-row">
+    <div><strong>${h(r.description || 'Network problem')}</strong>
+    <span>${h(stamp(r.start,ctx.config.zone))} · ${h(r.band)}${r.severity!=='Unspecified'?` · ${h(r.severity)}`:''}</span></div>
+    ${pill(r.end===null?'Open':'Resolved',r.end===null?'warn':'good')}</a>`).join('')}</div>`:empty('No incidents reported.');
+}
+const radioLatest=(ctx,band)=>ctx.store.recent('radio',epoch()-freshAge(ctx,'radio')).filter(r=>r.band===band);
+function radioTile(ctx,band,list,notes) {
+  const newest=(name)=>list.find(r=>Number.isFinite(r.values[name]))?.values[name];
+  const latestBusy=ctx.store.raw(epoch()-freshAge(ctx,'radio'),epoch(),'radio',band==='2.4 GHz'?'wl0':'wl1',100)
+    .findLast(r=>Number.isFinite(r.values.busy));
+  const busy=latestBusy?.values.busy;
+  const down=newest('up')===0;
+  const busyProblem=notes.some(n=>n.key==='busy' && n.subject===(band==='2.4 GHz'?'wl0':'wl1'));
+  const label=busy===undefined?'Awaiting sample':down?'Radio down':busyProblem?'Sustained load':busy>=ctx.config.thresholds.busy?'High at last sample':'Normal range';
+  const router=latestBusy?.values ?? {};
+  const from=epoch()-freshAge(ctx,'client');
+  const clientCount=ctx.store.latestDevices().filter(r=>r.ts>=from && r.band===band && r.ap===latestBusy?.ap).length;
+  return `<article class="radio-tile"><div class="metric-head"><h3>${h(band)}</h3>${pill(label,busy===undefined?'neutral':down||busyProblem?'warn':'good')}</div>
+    <div class="radio-value">${h(fmt(busy,'%'))}</div><span class="muted">Channel busy</span>
+    <meter class="meter" aria-label="Channel busy" min="0" max="100" value="${Number.isFinite(busy)?Math.max(0,Math.min(busy,100)):0}"></meter>
+    <div class="radio-meta"><span>Ch ${h(fmt(router.channel))} · ${h(fmt(router.width,'MHz'))}</span>
+      <span>${latestBusy?h(clientCount):'—'} clients</span><span>${h(fmt(router.noise,'dBm'))}</span></div></article>`;
+}
+function meshOverview(ctx,now) {
+  const rows=ctx.store.recent('mesh',now-freshAge(ctx,'mesh',200));
+  const nodes=rows.filter(row=>!row.meta.iface);
+  if (!nodes.length) return empty('No AiMesh node telemetry available.');
+  return table(['Node','Backhaul','Wi-Fi clients','Backhaul TX / RX'],nodes.map(node=>{
+    const traffic=rows.find(r=>r.ap===node.ap && r.meta.iface==='BH');
+    const title=node.meta.apName || node.ap;
+    return [`${h(title)}<span class="cell-sub">${h(node.meta.nodeIp || '')}</span>`,
+      `${pill(node.meta.observed?'Observed':'No recent telemetry',node.meta.observed?'good':'neutral')}<span class="cell-sub">${h(node.meta.backhaul || 'Type unavailable')}</span>`,
+      h(fmt(node.values.clients)),traffic?link(query('/history',{kind:'mesh',metric:'txMbps',subject:traffic.subject}),
+        `${fmt(traffic.values.txMbps,'Mbps',3)} / ${fmt(traffic.values.rxMbps,'Mbps',3)}`):'—'];
+  }));
+}
+export function dashboard(ctx) {
+  const now=epoch(), start=now-3600;
+  const list=observations(ctx.store,ctx.config,now);
+  const fresh=freshness('radio',ctx,now);
+  const clients=ctx.store.latestDevices().filter(row=>row.ts>=now-freshAge(ctx,'client',100));
+  const weak=clients.filter(row=>row.values.rssi<=ctx.config.thresholds.weak);
+  const hot=clients.filter(row=>row.values.retry>=ctx.config.thresholds.retry);
+  const loss=ctx.store.recent('probe',now-freshAge(ctx,'probe')).filter(row=>row.values.loss>=ctx.config.thresholds.loss
+    || row.values.success===0);
+  const active=ctx.store.incidents().filter(i=>i.end===null);
+  const system=ctx.store.recent('system',now-freshAge(ctx,'system'))[0];
+  const notes=list.filter(o=>o.level!=='Observed event' || o.title==='AiMesh telemetry gap');
+  const overall=!fresh.row?.succeeded?'Starting':!fresh.ok?'Data delayed':notes.length?'Needs attention':'No sustained alerts';
+  const data=getSeries(ctx,'radio','busy',start,now);
+  const statuses=ctx.store.collection();
+  const goodDate=statuses.reduce((latest,s)=>Math.max(latest,s.succeeded ?? 0),0);
+  const devices=ctx.store.devices();
+  const affected=[...new Map([...weak,...hot].map(row=>[row.subject,row])).values()].slice(0,8);
+  const latestEvents=ctx.store.eventList(now-3600,now,600)
+    .filter(e=>['driver-disconnect','disappearance','roam','band-change','backhaul-gap','radio-reset','dfs'].includes(e.type)).slice(0,6);
+  return layout(ctx,'Network overview','overview',`${top('Network overview','Check Wi-Fi health and capture disruptions while they happen.',report(ctx))}
+<div class="stats">${stat('Network health',overall,active.length?`${active.length} open incident${active.length===1?'':'s'}`:'No open incidents',
+  overall==='Needs attention'?'warn-text':'')}${stat('Connected clients',clients.length||freshness('client',ctx).ok?String(clients.length):'—',
+  `${weak.length} weak signal · ${hot.length} elevated retries`)}${stat('Router resources',fmt(system?.values.cpu,'%'),
+  `CPU · ${fmt(system?.values.memory,'%')} memory`)}${stat('Probes needing attention',loss.length||ctx.store.recent('probe').length?String(loss.length):'—',
+  ctx.store.recent('probe').length?'Latest probe results':'No probes configured')}</div>
+<div class="dashboard-grid">
+${section('Wi-Fi radios',`<div class="radio-grid">${['2.4 GHz','5 GHz'].map(b=>radioTile(ctx,b,radioLatest(ctx,b),list)).join('')}</div>
+<div class="section-line"><h3>Channel busy</h3>${link('/history','View history','text-link')}</div>
+${chart(ctx,{rows:data,from:start,to:now,unit:'%',min:0,max:100,title:'Channel busy by frequency band',markers:ctx.store.incidents(start,now)})}`)}
+${section('Incidents',`${incidentsList(ctx,ctx.store.incidents(),true)}<div class="panel-link">${link('/incidents','View all incidents','text-link')}</div>`)}
+${section('AiMesh & backhaul',meshOverview(ctx,now))}
+${section('Clients to check',affected.length?table(['Device','AP and band','RSSI','Retries / packet'],affected.map(row=>[
+  link(detailUrl(row.subject),devices.get(row.subject)?.name || row.meta.name || row.subject),
+  h(`${row.meta.apName||row.ap} · ${row.band}`),h(fmt(row.values.rssi,'dBm')),h(fmt(row.values.retry,'',2)),
+])):empty('No current client readings crossed the signal or retry threshold.'))}
+${section('Recent observations',observationCards(list.slice(0,6)),'span-two')}
+${section('Recent connection and driver events',showEvents(ctx,latestEvents))}
+${section('Data collection',`<p class="muted">Last successful sample ${h(goodDate?stamp(goodDate,ctx.config.zone):'—')}</p>
+  ${statuses.length?table(['Source','Last successful','Status'],statuses.map(s=>[
+    h(s.source),h(s.succeeded?stamp(s.succeeded,ctx.config.zone):'—'),s.error?`${pill('Degraded','warn')}<span class="cell-sub">${h(s.error)}</span>`
+      :freshness(s.source,ctx).ok?pill('Current','good'):pill('Stale','neutral'),
+  ])):empty()}`)}
+</div>`);
+}
+function visibleClients(ctx) {
+  const saved=ctx.store.devices(), latest=ctx.store.latestDevices();
+  const current=new Map(latest.map(row=>[row.subject,row]));
+  const now=epoch();
+  return [...new Set([...current.keys(),...saved.keys()])].map(mac=>{
+    const row=current.get(mac);
+    return {mac,profile:saved.get(mac) ?? {}, row,
+      active:!!row && now-(row.meta.lastSeen ?? row.ts)<=freshAge(ctx,'client',210)};
+  });
+}
+const deviceLabel=record=>record.profile.name || record.row?.meta.name || record.mac;
+export function clients(ctx,params) {
+  const all=visibleClients(ctx);
+  const needle=(params.get('q') ?? '').slice(0,100).toLowerCase();
+  const ap=params.get('ap') ?? '';
+  const attached=params.get('attached') ?? '';
+  const order=(a,b)=>Number(b.active)-Number(a.active)||deviceLabel(a).localeCompare(deviceLabel(b));
+  const visible=all.filter(i=>(!ap || i.row?.ap===ap) && (attached!=='yes'||i.active)
+    && (!needle || [deviceLabel(i),i.mac,i.row?.meta.ip,i.profile.location,i.profile.type].some(x=>x?.toLowerCase().includes(needle)))).sort(order);
+  const names=apNames(ctx.store);
+  return layout(ctx,'Wireless clients','clients',`${top('Wireless clients','Compare associations on the main router and AiMesh access points.',report(ctx))}
+${section('Device roster',`<form class="filters" method="get" action="/clients">
+  <label>Find a device<input name="q" placeholder="Name, IP, or MAC" value="${h(needle)}"></label>
+  <label>Access point<select name="ap">${option('','All access points',ap)}${[...names].map(([id,l])=>option(id,l,ap)).join('')}</select></label>
+  <label>Connection<select name="attached">${option('','All known devices',attached)}${option('yes','Recently observed',attached)}</select></label>
+  <button type="submit">Apply filters</button></form>
+  <p class="muted">${visible.length} of ${all.length} known devices · ${visible.filter(i=>i.active).length} recently observed</p>
+  ${visible.length?table(['Device','Access point','Band','Signal','TX / RX PHY rate','Last seen'],visible.map(i=>{
+    const r=i.row,m=r?.meta,v=r?.values;
+    return [`${link(detailUrl(i.mac),deviceLabel(i))}<span class="cell-sub">${h(m?.ip || i.mac)}${i.profile.location?' · '+h(i.profile.location):''}</span>`,
+      m?`${h(m.apName || r.ap)}${i.active?'':`<span class="cell-sub">Last observed here</span>`}`:'—',
+      h(r?.band || '—'),h(fmt(v?.rssi,'dBm')),h(`${fmt(v?.txRate,'Mbps')} / ${fmt(v?.rxRate,'Mbps')}`),
+      h(r?stamp(m.lastSeen??r.ts,ctx.config.zone):'—')];
+  })):empty('No devices match these filters.')}`)}`);
+}
+export function clientDetail(ctx,mac,params) {
+  const record=visibleClients(ctx).find(r=>r.mac===mac);
+  if (!record) return null;
+  const r=record.row, profile=record.profile, v=r?.values, meta=r?.meta ?? {};
+  const times=timeRange(ctx,params,'6h');
+  const key=Object.hasOwn(metrics.client,params.get('metric'))?params.get('metric'):'rssi';
+  const [metricTitle,unit]=metrics.client[key];
+  const probes=ctx.store.recent('probe').filter(p=>p.meta.mac===mac);
+  const pSeries=probes.slice(0,6).flatMap(p=>getSeries(ctx,'probe','latency',times.from,times.to,{subject:p.subject}));
+  const lossSeries=probes.slice(0,6).flatMap(p=>getSeries(ctx,'probe','loss',times.from,times.to,{subject:p.subject}));
+  const marks=ctx.store.incidents(times.from,times.to);
+  const related=ctx.store.incidents().filter(i=>{
+    let list;
+    try {list=JSON.parse(i.devices);} catch {return false;}
+    return list.includes(mac);
+  });
+  const label=deviceLabel(record);
+  const fields=['name','type','location','priority','notes'];
+  return layout(ctx,label,'clients',`${top(label,`${mac}${meta.ip?' · '+meta.ip:''}`,link('/clients','All clients','button'))}
+<div class="stats">${stat('Association',meta.apName || '—',r?`${r.band} · ${record.active?'Recently observed':'Last seen '+stamp(meta.lastSeen??r.ts,ctx.config.zone)}`:'Awaiting association')}${stat('Signal',fmt(v?.rssi,'dBm'),
+  `Estimated SNR ${fmt(v?.snr,'dB')}`)}${stat('PHY link rates',fmt(v?.txRate,'Mbps'),`RX ${fmt(v?.rxRate,'Mbps')}`)}
+  ${stat('Retries per packet',fmt(v?.retry,'',2),`${fmt(v?.txFail,'/s',2)} TX failures`)}</div>
+<div class="dashboard-grid">
+${section('Connection measurements',`<form class="filters" method="get">${rangeInputs(ctx,times)}<label>Measurement<select name="metric">
+  ${Object.entries(metrics.client).map(([m,[l]])=>option(m,l,key)).join('')}</select></label><button>Apply</button></form>
+  ${times.error?`<p class="form-message" role="alert">${h(times.error)}</p>`:''}
+  ${chart(ctx,{rows:getSeries(ctx,'client',key,times.from,times.to,{subject:mac}),...times,unit,title:metricTitle,markers:marks,gap:100})}
+  <p class="muted">${h([meta.iface,meta.auth,meta.protocol,meta.powerSave,meta.source].filter(Boolean).join(' · '))}</p>`)}
+${section('Device settings',`<form class="stack" method="post" action="${detailUrl(mac)}">${token(ctx)}
+  ${fields.map(field=>`<label>${h(field==='name'?'Friendly name':field[0].toUpperCase()+field.slice(1))}
+    ${field==='notes'?`<textarea name="notes" maxlength="1000">${h(profile.notes)}</textarea>`
+      :`<input name="${field}" value="${h(profile[field])}" maxlength="120">`}</label>`).join('')}
+  <button class="primary">Save device</button></form>`)}
+${section('Active monitoring',`${probes.length?table(['Probe','Latest result','Latency','Loss'],probes.map(p=>[
+  h(p.subject),h(p.meta.detail),h(fmt(p.values.latency,'ms')),h(fmt(p.values.loss,'%')),
+])):empty('No enabled probe has been associated with this MAC address.')}
+${pSeries.length?chart(ctx,{rows:pSeries,...times,unit:'ms',title:'Probe response time',markers:marks,gap:100}):''}
+${lossSeries.length?chart(ctx,{rows:lossSeries,...times,unit:'%',title:'Probe packet loss',markers:marks,gap:100,min:0,max:100}):''}`)}
+${section('Associated incidents',incidentsList(ctx,related))}
+${section('Connection history',showEvents(ctx,ctx.store.eventList(times.from,times.to,100,mac)))}
+${section('Observations',observationCards(observations(ctx.store,ctx.config,epoch(),mac)))}
+</div>`);
+}
+export function history(ctx,params) {
+  const times=timeRange(ctx,params);
+  const eventsRequested=params.get('kind')==='events';
+  const kind=Object.hasOwn(metrics,params.get('kind'))?params.get('kind'):'radio';
+  const key=Object.hasOwn(metrics[kind],params.get('metric'))?params.get('metric'):Object.keys(metrics[kind])[0];
+  const target=(params.get('subject') ?? '').slice(0,150);
+  const ap=(params.get('ap') ?? '').slice(0,80);
+  const band=(params.get('band') ?? '').slice(0,30);
+  const [title,unit]=metrics[kind][key];
+  const names=apNames(ctx.store),devices=ctx.store.devices();
+  const subjects=[...new Set(ctx.store.subjects(kind,times.from,times.to).map(row=>row.subject))].sort();
+  const useTarget=target || (kind==='client' || kind==='interface' ? subjects[0] ?? '' : '');
+  const rows=eventsRequested?[]:getSeries(ctx,kind,key,times.from,times.to,{subject:useTarget,ap,band});
+  const markers=ctx.store.incidents(times.from,times.to);
+  return layout(ctx,'History','history',`${top('Network history','Trace a metric across time and open incident markers on the chart.',report(ctx))}
+${section(eventsRequested?'Connection and system events':title,`<form class="filters" action="/history" method="get">
+  ${rangeInputs(ctx,times)}
+  <label>Source<select name="kind" data-kind>${[...Object.keys(metrics),'events'].map(k=>option(k,k[0].toUpperCase()+k.slice(1),eventsRequested?'events':kind)).join('')}</select></label>
+  ${eventsRequested?'':`<label>Measurement<select name="metric">${Object.entries(metrics[kind]).map(([k,[name]])=>option(k,name,key)).join('')}</select></label>
+  <label>Target<select name="subject">${option('','All targets',useTarget)}${subjects.map(s=>option(s,devices.get(s)?.name || s,useTarget)).join('')}</select></label>
+  <label>Access point<select name="ap">${option('','All access points',ap)}${[...names].map(([id,l])=>option(id,l,ap)).join('')}</select></label>
+  <label>Band<select name="band">${['','2.4 GHz','5 GHz','Ethernet'].map(b=>option(b,b||'All bands',band)).join('')}</select></label>`}
+  <button type="submit">Apply filters</button></form>
+  ${times.error?`<p class="form-message" role="alert">${h(times.error)}</p>`:''}
+  ${eventsRequested?showEvents(ctx,ctx.store.eventList(times.from,times.to,500)):chart(ctx,{rows,from:times.from,to:times.to,unit,title,markers,
+    min:key==='busy'||key==='loss'?0:undefined,max:key==='busy'||key==='loss'?100:undefined,summary:tierInfo,
+    gap:times.range==='1y'?7200:times.range==='90d'?1200:freshAge(ctx,kind,65)})}
+  <div class="panel-link">${link(query('/storage',{range:times.range,from:timeField(times.from,ctx.config.zone),to:timeField(times.to,ctx.config.zone)}),'Export data in this range','text-link')}</div>`)}
+${eventsRequested?'':section('Recent roaming, backhaul and radio events',showEvents(ctx,ctx.store.eventList(times.from,times.to,500)
+  .filter(e=>['roam','band-change','channel-change','dfs','backhaul-gap','backhaul-reconnect','radio-reset'].includes(e.type)).slice(0,40)))}`);
+}
+export function incidents(ctx) {
+  const all=ctx.store.incidents();
+  return layout(ctx,'Incidents','incidents',`${top('Incidents','Mark when a disturbance happens and return later to review the evidence.',report(ctx))}
+<div class="dashboard-grid">${section('Open incidents',incidentsList(ctx,all.filter(i=>i.end===null)))}
+${section('Resolved incidents',incidentsList(ctx,all.filter(i=>i.end!==null)))}</div>`);
+}
+export function incidentDetail(ctx,incident,params) {
+  const a=incidentAnalysis(ctx.store,incident);
+  const state=incident.end===null?'Open':'Resolved';
+  const chartKind=Object.hasOwn(metrics,params.get('kind'))?params.get('kind'):'radio';
+  const chartKey=Object.hasOwn(metrics[chartKind],params.get('metric'))?params.get('metric'):Object.keys(metrics[chartKind])[0];
+  const [caption,unit]=metrics[chartKind][chartKey];
+  const selected=(params.get('subject') ?? '').slice(0,150);
+  const own=visibleClients(ctx).sort((p,q)=>deviceLabel(p).localeCompare(deviceLabel(q)));
+  const subjects=[...new Set(ctx.store.subjects(chartKind,a.from,a.to).map(r=>r.subject))].sort();
+  const chartSubject=selected || (chartKind==='client' || chartKind==='interface'
+    ? incident.devices.find(mac=>subjects.includes(mac)) ?? subjects[0] ?? '' :'');
+  const main=chart(ctx,{rows:getSeries(ctx,chartKind,chartKey,a.from,a.to,{subject:chartSubject},true),
+    from:a.from,to:a.to,title:caption,unit,markers:[incident],gap:freshAge(ctx,chartKind,90),
+    min:chartKey==='busy'||chartKey==='loss'?0:undefined,max:chartKey==='busy'||chartKey==='loss'?100:undefined});
+  const tables=a.results.slice(0,60).map(x=>[h(`${x.title} · ${x.label}${x.band?' · '+x.band:''}`),
+    ...[x.before,x.baseline,x.during,x.after].map(value=>h(fmt(value,metrics[x.kind][x.key]?.[1],2))),
+    h(`${x.n} / ${x.baselineCount} · ${x.confidence}`)]);
+  return layout(ctx,incident.description || 'Network problem','incidents',`${top(incident.description || 'Network problem',
+    `${state} · Reported ${stamp(incident.reported,ctx.config.zone)}`,incident.end===null
+      ?`<form action="${incidentUrl(incident.id)}/resolve" method="post">${token(ctx)}<button class="primary">Mark resolved now</button></form>`
+      :link('/incidents','All incidents','button'))}
+<div class="stats">${stat('Start time',stamp(incident.start,ctx.config.zone),incident.band)}
+${stat('End time',incident.end===null?'In progress':stamp(incident.end,ctx.config.zone),incident.severity)}
+${stat('Investigation context',`${incident.before_s/60}m / ${incident.after_s/60}m`,'Before / after the incident')}
+${stat('Affected devices',String(incident.devices.length),incident.symptoms.length?`${incident.symptoms.length} recorded symptoms`:'No symptoms entered')}</div>
+<div class="dashboard-grid">
+${section('Incident timeline',`<form class="filters" method="get">
+<label>Source<select name="kind" data-kind>${Object.keys(metrics).map(k=>option(k,k[0].toUpperCase()+k.slice(1),chartKind)).join('')}</select></label>
+<label>Measurement<select name="metric">${Object.entries(metrics[chartKind]).map(([k,[name]])=>option(k,name,chartKey)).join('')}</select></label>
+<label>Target<select name="subject">${option('','All targets',chartSubject)}${subjects.map(s=>option(s,ctx.store.devices().get(s)?.name||s,chartSubject)).join('')}</select></label>
+<button>Apply</button></form><h3>${h(caption)}</h3>${main}`,'span-two')}
+${section('Possible contributing factors',a.factors.length?observationCards(a.factors):empty('The available evidence is insufficient to identify a contributing factor.'),'span-two')}
+${section('Comparison with baseline',`<p class="muted">Baseline ${h(stamp(a.baselineStart,ctx.config.zone))} to ${h(stamp(a.baselineEnd,ctx.config.zone))}. Other reported incident periods are excluded.</p>
+${tables.length?table(['Measurement','Before','Baseline','During','After','Samples during / baseline'],tables):empty('Collect more measurements around the incident to build a comparison.')}`,'span-two')}
+${section('Relevant system and wireless events',showEvents(ctx,a.events.slice(0,150)))}
+${section('Incident details',`<form class="stack" method="post" action="${incidentUrl(incident.id)}">${token(ctx)}
+<label>Description<input name="description" maxlength="200" value="${h(incident.description)}"></label>
+<div class="split"><label>Start time<input name="start" required maxlength="28" value="${h(timeField(incident.start,ctx.config.zone))}"></label>
+<label>End time<input name="end" maxlength="28" value="${h(timeField(incident.end,ctx.config.zone))}"></label></div>
+<div class="split"><label>Frequency band<select name="band">${bands.map(b=>option(b,b,incident.band)).join('')}</select></label>
+<label>Severity<select name="severity">${severities.map(s=>option(s,s,incident.severity)).join('')}</select></label></div>
+<fieldset><legend>Symptoms</legend><div class="choice-list">${symptoms.map(s=>checkbox('symptom',s,s,incident.symptoms.includes(s))).join('')}</div></fieldset>
+<fieldset><legend>Affected devices</legend><div class="choice-list">${own.length?own.map(d=>checkbox('device',d.mac,deviceLabel(d),incident.devices.includes(d.mac))).join(''):empty('Waiting for the device roster.')}</div></fieldset>
+<label>Additional notes<textarea name="notes" maxlength="3000">${h(incident.notes)}</textarea></label>
+<button class="primary">Save incident</button></form>
+<div class="panel-link">${link(`${incidentUrl(incident.id)}/export`,'Download incident JSON','text-link')} · ${link(`${incidentUrl(incident.id)}/delete`,'Delete incident','text-link')}</div>`)}
+</div>`);
+}
+export function storage(ctx,params) {
+  const t=timeRange(ctx,params,'24h');
+  const values={range:t.range,from:timeField(t.from,ctx.config.zone),to:timeField(t.to,ctx.config.zone)};
+  const list=ctx.store.captures(t.from,t.to);
+  return layout(ctx,'Storage','storage',`${top('Storage and exports','Download telemetry, inspect raw diagnostics, or back up the SQLite database.')}
+<div class="dashboard-grid">
+${section('Export telemetry',`<form class="filters" method="get">${rangeInputs(ctx,t)}<button>Set range</button></form>
+${t.error?`<p class="form-message" role="alert">${h(t.error)}</p>`:''}
+<div class="action-row">${link(query('/download.csv',values),'Download CSV','button')}${link(query('/download.json',values),'Download JSON','button')}</div>`)}
+${section('Backup and retention',`<p>Incident windows and their baseline evidence are retained until you delete the incident.</p>
+${table(['Tier','Retained days'],[['Raw',ctx.config.retention.raw/86400],['1 minute',ctx.config.retention.minute/86400],
+  ['5 minutes',ctx.config.retention.fiveMinute/86400],['1 hour',ctx.config.retention.hour/86400]])}
+<div class="panel-link">${link('/backup','Download SQLite backup','button')}</div>`)}
+${section('Raw router diagnostics',list.length?table(['Captured','Groups','Download'],list.map(row=>[
+  h(stamp(row.ts,ctx.config.zone)),h(row.source),link(query('/capture',{ts:row.ts,source:row.source}),'Text'),
+])):empty('No retained raw SSH captures in this time range.'),'span-two')}
+</div>`);
+}
+export function message(ctx,title,detail,href='/',caption='Return to overview') {
+  return layout(ctx,title,'',top(title,detail,link(href,caption,'button')));
+}
+export function confirmDelete(ctx,incident) {
+  return layout(ctx,'Delete incident','incidents',`${top('Delete incident','Its recorded measurements will return to the ordinary retention schedule.')}
+  ${section(incident.description || 'Network problem',`<div class="action-row"><form method="post">${token(ctx)}<button class="danger">Delete incident</button></form>${link(incidentUrl(incident.id),'Cancel','button')}</div>`)}`);
+}

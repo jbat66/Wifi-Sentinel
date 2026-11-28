@@ -1,0 +1,109 @@
+import { epoch } from './metrics.js';
+import { RouterDecoder, remoteScript, ssh } from './router.js';
+import { probe } from './probes.js';
+import { demoFrame, seedDemo } from './demo.js';
+
+const routerGroups=['radio','client','system','mesh','log'];
+export class Collector {
+  constructor(config,store,log=console) {
+    this.config=config;
+    this.store=store;
+    this.log=log;
+    this.decoder=new RouterDecoder(config);
+    this.controller=new AbortController();
+    this.next={};
+    this.tasks=new Set();
+    this.routerBusy=false;
+    this.probeBusy=false;
+    this.heartbeat=epoch();
+    this.lastErrors=new Map();
+  }
+  track(promise) {
+    const handled=promise.catch(error=>this.log.error(error.message)).finally(()=>this.tasks.delete(handled));
+    this.tasks.add(handled);
+  }
+  status(group,ts,error='') {
+    this.store.status(group,ts,error);
+    if (error && error!==this.lastErrors.get(group)) this.log.warn(`[${group}] ${error}`);
+    if (!error && this.lastErrors.get(group)) this.log.info(`[${group}] collection recovered`);
+    this.lastErrors.set(group,error);
+  }
+  async runRouter(groups) {
+    const ts=epoch();
+    if (this.config.mode==='demo') {
+      this.store.record(demoFrame(ts,groups));
+      for (const g of groups) if (g!=='log') this.status(g,ts);
+      return;
+    }
+    let output;
+    try {
+      output=await ssh(this.config.router,remoteScript(groups,this.config.router.bss),this.controller.signal);
+    } catch (error) {
+      if (!this.controller.signal.aborted) for (const g of groups) this.status(g,ts,error.message);
+      return;
+    }
+    const result=this.decoder.decode(output,groups,ts);
+    const limit=this.config.rawLimit;
+    this.store.record(result.samples,result.events,limit ? {
+      ts, source:groups.join(','), payload:Buffer.from(output).subarray(0,limit).toString('utf8'),
+    } : undefined);
+    for (const g of groups) this.status(g,ts,result.issues[g]);
+  }
+  async runProbes() {
+    const ts=epoch();
+    if (this.config.mode==='demo') {
+      this.store.record(demoFrame(ts,['probe']));
+      this.status('probe',ts);
+      return;
+    }
+    const targets=this.config.probes.filter(p=>p.enabled);
+    if (!targets.length) return;
+    for (let i=0;i<targets.length && !this.controller.signal.aborted;i+=6) {
+      const chunk=await Promise.all(targets.slice(i,i+6).map(async target=>{
+        const {values,detail}=await probe(target,this.controller.signal);
+        return {ts:epoch(),kind:'probe',subject:target.label,values,
+          meta:{group:target.group,method:target.method,mac:target.mac,detail,host:target.host}};
+      }));
+      if (!this.controller.signal.aborted) this.store.record(chunk);
+    }
+    if (!this.controller.signal.aborted) this.status('probe',ts);
+  }
+  start() {
+    const now=Date.now();
+    for (const key of [...routerGroups,'probe']) this.next[key]=now;
+    if (this.config.mode==='demo') seedDemo(this.store,this.config,epoch());
+    this.maintainAt=now+5000;
+    const schedule=(keys,time)=>{
+      for (const key of keys) {
+        const step=this.config.intervals[key];
+        this.next[key]+=Math.max(1,Math.floor((time-this.next[key])/step)+1)*step;
+      }
+    };
+    const tick=()=>{
+      this.heartbeat=epoch();
+      const now=Date.now();
+      const due=routerGroups.filter(key=>this.next[key]<=now);
+      if (due.length && !this.routerBusy) {
+        schedule(due,now);
+        this.routerBusy=true;
+        this.track(this.runRouter(due).finally(()=>{this.routerBusy=false;}));
+      }
+      if (this.next.probe<=now && !this.probeBusy) {
+        schedule(['probe'],now);
+        this.probeBusy=true;
+        this.track(this.runProbes().finally(()=>{this.probeBusy=false;}));
+      }
+      if (this.maintainAt<=now) {
+        this.maintainAt=now+300000;
+        try {this.store.maintain(this.config);} catch (error) {this.log.error(`Database maintenance: ${error.message}`);}
+      }
+    };
+    this.timer=setInterval(tick,750);
+    tick();
+  }
+  async stop() {
+    clearInterval(this.timer);
+    this.controller.abort();
+    await Promise.allSettled([...this.tasks]);
+  }
+}
