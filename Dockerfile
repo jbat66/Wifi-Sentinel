@@ -15,5 +15,7 @@ ENV NODE_ENV=production \
     SENTINEL_PASSWORD_FILE=/run/ssh/web_password
 
 EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=4s --start-period=10s --retries=3 \
+    CMD ["node", "-e", "fetch('http://127.0.0.1:8080/healthz',{signal:AbortSignal.timeout(2500)}).then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
 USER node
 CMD ["node", "src/main.js"]

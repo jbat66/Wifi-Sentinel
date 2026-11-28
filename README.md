@@ -17,7 +17,7 @@ node --test
 node src/main.js
 ```
 
-Open [the local dashboard](http://127.0.0.1:8080). The default mode binds to loopback, populates a demonstration dataset, and sends no network probes. Use a different data directory for live monitoring. Start with the [Unraid guide](docs/unraid.md) to configure a live deployment.
+Open [the local dashboard](http://127.0.0.1:8080). The default mode binds to loopback, populates a demonstration dataset, and sends no network probes. Use a different data directory for live monitoring. For Thor, use the [Unraid Docker template](unraid/my-WiFi-Sentinel.xml) or follow the [Unraid deployment guide](docs/unraid.md).
 
 ## Router support
 

@@ -1,20 +1,32 @@
 # Deploy on Unraid
 
-## Prepare the host
+## Install from the Docker tab
 
-Use the Unraid terminal with Docker and Docker Compose available. Clone the project on the server and make a local copy of the environment settings.
+Use the [Unraid template](../unraid/my-WiFi-Sentinel.xml) if you want to manage the container from the Unraid Docker tab. The template uses the local `wifi-sentinel:local` image. In Thor’s terminal, clone the source and build it once. For an existing checkout, update it with `git pull --ff-only` and run the build from that checkout.
 
 ```sh
 git clone https://github.com/jbat66/Wifi-Sentinel.git
 cd Wifi-Sentinel
-cp .env.example .env
+docker build -t wifi-sentinel:local .
+mkdir -p /boot/config/plugins/dockerMan/templates-user
+install -m 0644 unraid/my-WiFi-Sentinel.xml /boot/config/plugins/dockerMan/templates-user/my-WiFi-Sentinel.xml
 ```
 
-Set `BIND_IP` in `.env` to Thor’s LAN IP if you want to use the dashboard from other devices. The default `127.0.0.1` keeps the dashboard available only on Thor itself. Choose `WEB_PORT`, `TZ`, `PUID` and `PGID`. Use a writable Unraid appdata location backed by local disks for SQLite and keep the secret directory outside the source checkout. A cache-pool appdata path is fine. Avoid an SMB/NFS mount inside the container.
+Before clicking Apply, prepare the [appdata directory](#prepare-the-host) and [credential files](#add-credentials) below. For the template, skip `.env` and Compose commands. The container uses UID/GID `1000:1000` by default. Put `config.json` in appdata and keep the router key, verified `known_hosts`, and dashboard password in the separate credential directory.
+
+In the WebGUI, choose **Docker → Add Container → User templates → WiFi-Sentinel**. Review the two path mappings and the dashboard port, then select **Apply**. Open **WebUI** from the container menu and sign in as `sentinel` with the password from `web_password`. The template uses bridge networking and exposes the selected dashboard port on Thor. Keep it reachable only from trusted networks.
+
+To update a template-managed container, pull the source changes, rebuild `wifi-sentinel:local`, then use **Edit → Apply** in the Docker tab to recreate the container from the rebuilt image. This retains data on the appdata mount.
+
+## Prepare the host
+
+In the Unraid terminal, run these commands from the source checkout. Use a writable appdata location backed by local disks for SQLite and keep the secret directory outside the source checkout. A cache-pool appdata path is fine. Avoid an SMB/NFS mount inside the container.
 
 ```sh
 mkdir -p /mnt/user/appdata/wifi-sentinel /mnt/user/appdata/wifi-sentinel-secrets
-cp config.example.json /mnt/user/appdata/wifi-sentinel/config.json
+if [ ! -e /mnt/user/appdata/wifi-sentinel/config.json ]; then
+  cp config.example.json /mnt/user/appdata/wifi-sentinel/config.json
+fi
 ```
 
 Edit the copy of `config.json` to match the router. Leave the SSH identity and `knownHosts` paths as shown for the Compose deployment. The default example probes are disabled. Configure the router, gateway, AiMesh node, and selected devices as enabled targets when ready. A gateway or a dedicated wired device is a useful wired control.
@@ -40,7 +52,15 @@ chmod 0700 /mnt/user/appdata/wifi-sentinel-secrets
 chmod 0600 /mnt/user/appdata/wifi-sentinel-secrets/router_key /mnt/user/appdata/wifi-sentinel-secrets/known_hosts /mnt/user/appdata/wifi-sentinel-secrets/web_password
 ```
 
-## Start and check
+## Start with Compose
+
+For a Compose-managed deployment, make a local copy of the environment settings. Set `BIND_IP` to Thor’s LAN IP for direct access from other devices. The default `127.0.0.1` restricts access to Thor itself. Set `WEB_PORT`, `TZ`, `PUID` and `PGID` as needed.
+
+```sh
+cp -n .env.example .env
+```
+
+After reviewing `.env`, run these commands.
 
 ```sh
 docker compose config --quiet
