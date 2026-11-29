@@ -10,7 +10,7 @@ curl -fL https://raw.githubusercontent.com/jbat66/Wifi-Sentinel/main/unraid/my-W
   -o /boot/config/plugins/dockerMan/templates-user/my-WiFi-Sentinel.xml
 ```
 
-Before clicking Apply, prepare the [appdata directory](#prepare-the-host) and [credential files](#add-credentials) below. For the template, skip `.env` and Compose commands. The container uses UID/GID `1000:1000` by default. Put `config.json` in appdata and keep the router key, verified `known_hosts`, and dashboard password in the separate credential directory.
+Before clicking Apply, prepare the [appdata directory](#prepare-the-host) and [credential files](#add-credentials) below. For the template, skip `.env` and Compose commands. The container uses UID/GID `99:100`, which matches Unraid’s `nobody:users`. Put `config.json` in appdata and keep the router key, verified `known_hosts`, and dashboard password in the separate credential directory.
 
 In the WebGUI, choose **Docker → Add Container → User templates → WiFi-Sentinel**. Review the two path mappings and the dashboard port, then select **Apply**. Open **WebUI** from the container menu and sign in as `sentinel` with the password from `web_password`. The template uses bridge networking and exposes the selected dashboard port on Thor. Keep it reachable only from trusted networks.
 
@@ -54,15 +54,17 @@ Place these three files in the credentials directory from the template (`/mnt/us
 
 If the existing router entry is hashed, a matching entry can still be selected with `ssh-keygen -F <router-address>` on the machine where the router is already trusted. Omit the comment line when copying it. If there is no matching entry, verify the SSH fingerprint against the router or another trusted connection before enrolling it.
 
-Set the appdata directory and the secret files to the `PUID:PGID` configured in `.env`. Use `0700` on the secret directory and `0600` on the files. The application process only needs read access to secrets and needs write access to appdata. Values below match `.env.example`.
+Use ownership `99:100` with the template or the default Compose settings. If you override the Compose user, match file ownership to the configured IDs. Use `0700` on the secret directory and `0600` on the files. The application process only needs read access to secrets and needs write access to appdata.
 
 ```sh
-chown 1000:1000 /mnt/user/appdata/wifi-sentinel /mnt/user/appdata/wifi-sentinel/config.json
+chown 99:100 /mnt/user/appdata/wifi-sentinel /mnt/user/appdata/wifi-sentinel/config.json
 secrets=/mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets
-chown 1000:1000 "$secrets" "$secrets/router_key" "$secrets/known_hosts" "$secrets/web_password"
+chown 99:100 "$secrets" "$secrets/router_key" "$secrets/known_hosts" "$secrets/web_password"
 chmod 0700 "$secrets"
 chmod 0600 "$secrets/router_key" "$secrets/known_hosts" "$secrets/web_password"
 ```
+
+If you previously assigned this app’s files to `1000:1000`, stop the container, run the ownership commands above, and change any existing SQLite files to `99:100` before starting the new image. Keep the database and its journal files together. An existing Compose `.env` with `PUID=1000` and `PGID=1000` still selects that user until edited.
 
 ## Start with Compose
 
@@ -103,7 +105,7 @@ for file in sentinel.sqlite sentinel.sqlite-wal sentinel.sqlite-shm; do
   if [ -e "$appdata/$file" ]; then mv "$appdata/$file" "$restore_copy/$file"; fi
 done
 cp "$appdata/restore.sqlite" "$appdata/sentinel.sqlite"
-chown 1000:1000 "$appdata/sentinel.sqlite"
+chown 99:100 "$appdata/sentinel.sqlite"
 docker compose up -d
 ```
 

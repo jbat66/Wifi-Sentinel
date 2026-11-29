@@ -3,7 +3,7 @@ services:
     image: ghcr.io/jbat66/wifi-sentinel:latest
     restart: unless-stopped
     init: true
-    user: "${PUID:-1000}:${PGID:-1000}"
+    user: "${PUID:-99}:${PGID:-100}"
     environment:
       TZ: "${TZ:-America/Denver}"
       SENTINEL_MODE: "${SENTINEL_MODE:-live}"

@@ -16,7 +16,7 @@
   <TemplateURL>false</TemplateURL>
   <ExtraParams>--init --read-only --tmpfs=/tmp --tmpfs=/data/wifi-sentinel-secrets:ro --cap-drop=ALL --security-opt=no-new-privileges:true --sysctl 'net.ipv4.ping_group_range=0 2147483647' --stop-timeout=20 --log-driver=json-file --log-opt=max-size=5m --log-opt=max-file=3</ExtraParams>
   <PostArgs/>
-  <Requires>A local config.json and the credentials listed in the setup guide.</Requires>
+  <Requires>A local config.json and the credentials listed in the setup guide. The container uses Unraid's nobody:users IDs (99:100).</Requires>
   <Config Name="Dashboard port" Target="8080" Default="8080" Mode="tcp" Description="Choose an available host port for the dashboard." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
   <Config Name="Appdata" Target="/data" Default="/mnt/user/appdata/wifi-sentinel" Mode="rw" Description="Place config.json here. The SQLite database stays in this directory." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/wifi-sentinel</Config>
   <Config Name="Credentials directory" Target="/run/ssh" Default="/mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets" Mode="ro" Description="Directory containing router_key, verified known_hosts, and web_password. It is mounted read-only." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets</Config>
