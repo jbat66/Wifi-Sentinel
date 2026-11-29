@@ -6,6 +6,7 @@ import { lanAddress } from './config.js';
 import { dnsIdentity } from './dns.js';
 import { clientAddress, pfCommands, pfIntervals, pfSudoReadCommands } from './pfsense.js';
 import { clientLease, isDhcpEvent } from './dhcp.js';
+import { macVendor } from './mac-vendor.js';
 
 export const escape = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const h=escape;
@@ -543,7 +544,7 @@ function visibleClients(ctx) {
     const hostnameSource=dnsName?'Reverse DNS':lease?.hostname?'pfSense DHCP lease':reservation?.hostname?'pfSense DHCP reservation':'';
     return {mac,profile:saved.get(mac) ?? {},row,address,hostname,hostnameSource,
       leases:dhcp.leases.get(mac) ?? [],reservations:dhcp.reservations.get(mac) ?? [],
-      manufacturer:row?.meta.vendor?.trim(),lastSeen:row?.meta.lastSeen ?? row?.ts,
+      manufacturer:row?.meta.vendor?.trim() || macVendor(mac),lastSeen:row?.meta.lastSeen ?? row?.ts,
       active:!!row && now-(row.meta.lastSeen ?? row.ts)<=freshAge(ctx,'client',210)};
   });
 }
@@ -568,6 +569,12 @@ const clientSort={
   signal:r=>r.row?.values.rssi,tx:r=>r.row?.values.txRate,rx:r=>r.row?.values.rxRate,
 };
 const collation=new Intl.Collator('en-US',{numeric:true,sensitivity:'base'});
+function signalReading(value,weak) {
+  if (!Number.isFinite(value)) return '—';
+  const level=value<=weak?'Weak':value>=weak+5?'Good':'Fair';
+  return `<span class="signal-reading signal-${level.toLowerCase()}">${h(fmt(value,'dBm'))}
+    <span class="signal-label">${level}</span></span>`;
+}
 export function clients(ctx,params) {
   const all=visibleClients(ctx);
   const needle=(params.get('q') ?? '').slice(0,100).toLowerCase();
@@ -609,7 +616,7 @@ ${section('Device roster',`<form class="filters" method="get" action="/clients">
       `${h(i.hostname || '—')}${i.hostnameSource.startsWith('pfSense')?`<span class="cell-sub">${h(i.hostnameSource)}</span>`:''}`,
       h(i.mac),h(i.manufacturer || '—'),
       m?`${h(m.apName || r.ap)}${i.active?'':`<span class="cell-sub">Last observed here</span>`}`:'—',
-      h(r?.band || '—'),h(fmt(v?.rssi,'dBm')),h(fmt(v?.txRate,'Mbps')),h(fmt(v?.rxRate,'Mbps')),
+      h(r?.band || '—'),signalReading(v?.rssi,ctx.config.thresholds.weak),h(fmt(v?.txRate,'Mbps')),h(fmt(v?.rxRate,'Mbps')),
       h(stamp(i.lastSeen,ctx.config.zone))];
   })):empty('No devices match these filters.')}`)}`);
 }
