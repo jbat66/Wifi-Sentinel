@@ -86,7 +86,27 @@ jobs:
           fi
           curl -fsS -u "sentinel:$password" "http://$host/" > "$scratch/dashboard.html"
           grep -q 'Report Network Problem' "$scratch/dashboard.html"
-      - name: Publish versioned image and latest
+      - name: Publish GitHub release and image archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          archive=wifi-sentinel-linux-amd64.tar.gz
+          docker tag "$IMAGE:$RELEASE_TAG" "$IMAGE:latest"
+          docker save "$IMAGE:$RELEASE_TAG" "$IMAGE:latest" | gzip -n > "$archive"
+          sha256sum "$archive" > "$archive.sha256"
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --title "$RELEASE_TAG" --generate-notes "$archive" "$archive.sha256"
+          else
+            names=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+            for asset in "$archive" "$archive.sha256"; do
+              if ! grep -Fxq "$asset" <<< "$names"; then
+                gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "$asset"
+              fi
+            done
+          fi
+      - name: Publish versioned image and latest to GHCR
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -94,16 +114,6 @@ jobs:
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker push "$IMAGE:$RELEASE_TAG"
           if [[ $(git show origin/main:VERSION) == "$RELEASE_TAG" ]]; then
-            docker tag "$IMAGE:$RELEASE_TAG" "$IMAGE:latest"
             docker push "$IMAGE:latest"
           fi
           docker logout ghcr.io
-      - name: Publish GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-              --verify-tag --title "$RELEASE_TAG" --generate-notes
-          fi

@@ -16,6 +16,18 @@ In the WebGUI, choose **Docker → Add Container → User templates → WiFi-Sen
 
 If you already saved the earlier template, edit **Repository** in Unraid and set it to `ghcr.io/jbat66/wifi-sentinel:latest`. Keep your chosen host port and both path mappings, then click **Apply**. For later updates, use the Docker tab’s update controls. Appdata stays on Thor.
 
+### Load a prebuilt release if the registry is unavailable
+
+If Unraid reports that the registry image is denied or missing, load the Linux x86-64 image from the [GitHub release](https://github.com/jbat66/Wifi-Sentinel/releases/latest). Run these commands in an empty working directory on Thor. The archive contains the exact image tag used by the template, so Apply can use the loaded image.
+
+```sh
+base=https://github.com/jbat66/Wifi-Sentinel/releases/latest/download
+curl -fLO "$base/wifi-sentinel-linux-amd64.tar.gz" &&
+  curl -fLO "$base/wifi-sentinel-linux-amd64.tar.gz.sha256" &&
+  sha256sum -c wifi-sentinel-linux-amd64.tar.gz.sha256 &&
+  docker load -i wifi-sentinel-linux-amd64.tar.gz
+```
+
 ## Prepare the host
 
 In the Unraid terminal, create the appdata and credential directories. Use a writable appdata location backed by local disks for SQLite. A cache-pool appdata path is fine. Avoid an SMB/NFS mount inside the container.
