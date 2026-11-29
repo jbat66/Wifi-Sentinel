@@ -236,11 +236,20 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     assert.equal((await req('/healthz')).status,200);
     await register(client);
     app.ctx.store.record([],[{id:'fixture-timestamp',ts:epoch()-1,type:'driver-disconnect',detail:'Test driver event'}]);
+    const observedAt=epoch()-1;
+    app.ctx.store.status('radio',observedAt);
+    app.ctx.store.record(Array.from({length:12},(_,index)=>[60,30,0].map(offset=>({
+      ts:observedAt-offset,kind:'system',subject:`observation-fixture-${index}`,values:{cpu:94},
+    }))).flat());
     const home=await logIn(client);
     assert.match(home,/Report Network Problem/);
     assert.match(home,/Example incident/);
     assert.match(home,/href="\/probes"/);
     assert.match(home,/<time class="observation-time" datetime="[^"]+Z">/);
+    assert.match(home,/<a href="#recent-observations">Needs attention<\/a>/);
+    const recent=home.match(/<section[^>]* id="recent-observations"[^>]*><h2>Recent observations<\/h2>([\s\S]*?)<\/section>/)?.[1];
+    assert.ok(recent);
+    assert.equal([...recent.matchAll(/<article class="observation">/g)].length,10);
     assert.equal((await submit('/incidents/report',{},'wrong')).status,400);
     const created=await submit('/incidents/report',{});
     assert.equal(created.status,303);

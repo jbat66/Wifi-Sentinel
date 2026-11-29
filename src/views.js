@@ -22,7 +22,7 @@ const symbol = (name) => {
   };
   return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
 };
-const section=(heading,content,extra='')=>`<section class="panel ${extra}"><h2>${h(heading)}</h2>${content}</section>`;
+const section=(heading,content,extra='',id='')=>`<section class="panel ${extra}"${id?` id="${h(id)}" tabindex="-1"`:''}><h2>${h(heading)}</h2>${content}</section>`;
 const pill=(text,tone='')=>`<span class="pill ${tone}">${h(text)}</span>`;
 const token=ctx=>`<input type="hidden" name="csrf" value="${h(ctx.csrf)}">`;
 const report=ctx=>`<form method="post" action="/incidents/report">${token(ctx)}<button class="primary" type="submit">${symbol('report')}Report Network Problem</button></form>`;
@@ -153,8 +153,8 @@ function table(headers,rows,attribute='') {
     `<th scope="col"${c.direction?` aria-sort="${c.direction==='asc'?'ascending':'descending'}"`:''}>${link(c.href,c.label,'sort-link')}${c.direction?` <span aria-hidden="true">${c.direction==='asc'?'▴':'▾'}</span>`:''}</th>`).join('')}</tr></thead>
 <tbody>${rows.map(row=>`<tr>${row.map(c=>`<td>${c ?? '—'}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
-function stat(label,value,caption,style='') {
-  return `<div class="stat ${style}"><span class="stat-label">${h(label)}</span><strong>${h(value)}</strong><span class="stat-foot">${h(caption)}</span></div>`;
+function stat(label,value,caption,style='',href='') {
+  return `<div class="stat ${style}"><span class="stat-label">${h(label)}</span><strong>${href?link(href,value):h(value)}</strong><span class="stat-foot">${h(caption)}</span></div>`;
 }
 const palette=['#087d69','#5167bd','#b75934','#147f9c','#873d7b','#667d25','#9a7018','#647084'];
 const seriesKey = row => `${row.subject}|${row.ap}|${row.band}`;
@@ -367,7 +367,7 @@ export function dashboard(ctx) {
   return layout(ctx,'Network overview','overview',`${top('Network overview','Check Wi-Fi health and capture disruptions while they happen.',report(ctx))}
 ${ctx.config.mode==='live'&&!routerReady(ctx.config)?`<section class="notice setup-notice"><div><strong>Router configuration needed</strong><p>Open Settings to add your router and SSH credentials before collection starts.</p></div>${link('/settings','Open settings','button')}</section>`:''}
 <div class="stats">${stat('Network health',overall,active.length?`${active.length} open incident${active.length===1?'':'s'}`:'No open incidents',
-  overall==='Needs attention'?'warn-text':'')}${stat('Connected clients',clients.length||freshness('client',ctx).ok?String(clients.length):'—',
+  overall==='Needs attention'?'warn-text':'',overall==='Needs attention'?'#recent-observations':'')}${stat('Connected clients',clients.length||freshness('client',ctx).ok?String(clients.length):'—',
   `${weak.length} weak signal · ${hot.length} elevated retries`)}${stat('Router resources',fmt(system?.values.cpu,'%'),
   `CPU · ${fmt(system?.values.memory,'%')} memory`)}${stat('Probes needing attention',probes.some(probe=>probe.row)?String(needsAttention):'—',
   waiting?`${waiting} waiting for first check`:probes.length?'Latest probe results':'No probes configured',needsAttention?'warn-text':'')}</div>
@@ -382,7 +382,7 @@ ${section('Clients to check',affected.length?table(['Device','AP and band','RSSI
   h(`${row.meta.apName||row.ap} · ${row.band}`),h(fmt(row.values.rssi,'dBm')),h(fmt(row.values.retry,'',2)),
 ])):empty('No current client readings crossed the signal or retry threshold.'))}
 ${section('Active probes',activeProbes(ctx,probes),'span-two')}
-${section('Recent observations',observationCards(ctx,list.slice(0,6)),'span-two')}
+${section('Recent observations',observationCards(ctx,list.slice(0,10)),'span-two','recent-observations')}
 ${section('Recent connection and driver events',showEvents(ctx,latestEvents))}
 ${section('Data collection',`<p class="muted">Last successful sample ${h(goodDate?stamp(goodDate,ctx.config.zone):'—')}</p>
   ${statuses.length?table(['Source','Last successful','Status'],statuses.map(s=>[
