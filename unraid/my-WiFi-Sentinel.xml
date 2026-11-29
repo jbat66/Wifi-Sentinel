@@ -16,12 +16,10 @@
   <TemplateURL>false</TemplateURL>
   <ExtraParams>--init --read-only --tmpfs=/tmp --tmpfs=/data/wifi-sentinel-secrets:ro --cap-drop=ALL --security-opt=no-new-privileges:true --sysctl 'net.ipv4.ping_group_range=0 2147483647' --stop-timeout=20 --log-driver=json-file --log-opt=max-size=5m --log-opt=max-file=3</ExtraParams>
   <PostArgs/>
-  <Requires>A local config.json and the credentials listed in the setup guide. The container uses Unraid's nobody:users IDs (99:100).</Requires>
+  <Requires>Create your administrator and configure the router in the WebUI. Appdata and the credentials folder must be writable by UID 99 and GID 100.</Requires>
   <Config Name="Dashboard port" Target="8080" Default="8080" Mode="tcp" Description="Choose an available host port for the dashboard." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
-  <Config Name="Appdata" Target="/data" Default="/mnt/user/appdata/wifi-sentinel" Mode="rw" Description="Place config.json here. The SQLite database stays in this directory." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/wifi-sentinel</Config>
-  <Config Name="Credentials directory" Target="/run/ssh" Default="/mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets" Mode="ro" Description="Directory containing router_key, verified known_hosts, and web_password. It is mounted read-only." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets</Config>
-  <Config Name="Dashboard username" Target="SENTINEL_USER" Default="sentinel" Mode="" Description="Sign in with this username and the password stored in web_password." Type="Variable" Display="always" Required="true" Mask="false">sentinel</Config>
+  <Config Name="Appdata" Target="/data" Default="/mnt/user/appdata/wifi-sentinel" Mode="rw" Description="Persistent database and settings. WiFi Sentinel creates the database on startup." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/wifi-sentinel</Config>
+  <Config Name="Credentials directory" Target="/run/ssh" Default="/mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets" Mode="rw" Description="WiFi Sentinel saves the router SSH credentials here when you use Settings." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets</Config>
   <Config Name="Timezone" Target="TZ" Default="America/Denver" Mode="" Description="Timezone used for charts and incident timestamps." Type="Variable" Display="advanced" Required="true" Mask="false">America/Denver</Config>
   <Config Name="Collection mode" Target="SENTINEL_MODE" Default="live" Mode="" Description="Use live for the router. Simulation requires a separate appdata directory." Type="Variable" Display="advanced" Required="true" Mask="false">live</Config>
-  <Config Name="Configuration file" Target="SENTINEL_CONFIG" Default="/data/config.json" Mode="" Description="Path to the JSON configuration inside the container." Type="Variable" Display="advanced" Required="true" Mask="false">/data/config.json</Config>
 </Container>

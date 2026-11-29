@@ -19,7 +19,7 @@ node --test
 node src/main.js
 ```
 
-Open [the local dashboard](http://127.0.0.1:8080). The default mode binds to loopback, populates a demonstration dataset, and sends no network probes. Use a different data directory for live monitoring. For Thor, use the [Unraid Docker template](unraid/my-WiFi-Sentinel.xml) or follow the [Unraid deployment guide](docs/unraid.md).
+Open [the local dashboard](http://127.0.0.1:8080) and create your administrator account. The default mode binds to loopback, populates a demonstration dataset, and sends no network probes. Use a different data directory for live monitoring. For Thor, use the [Unraid Docker template](unraid/my-WiFi-Sentinel.xml) or follow the [Unraid deployment guide](docs/unraid.md).
 
 ## Router support
 
@@ -29,11 +29,11 @@ Driver formats were verified on ASUS firmware `3.0.0.6.102_39444` on the RT-BE86
 
 ## Configuration
 
-Copy [config.example.json](config.example.json) to a local `config.json`. Set the router host, SSH settings and BSS interfaces. Use the `devices` array to import records with `mac`, `name`, `type`, `location`, `priority` and `notes`. The browser can edit these fields later. Configuration seeds new records and keeps existing edits. Device information, diagnostic output, credentials, databases and snapshots belong in ignored local directories.
+On a new install, create the administrator in the WebUI and sign in. Open the **Settings** gear to enter the router host, SSH port, device name, SSH username, private key, and verified host key. Save to start collection. The dashboard shows whether configuration is needed, and the navigation shows the running version. The administrator password is hashed in SQLite. SSH credentials are stored in the local credentials folder, separately from the database.
 
-Probe targets are individually enabled in the configuration. Set a unique `label`, literal private IPv4 `host`, `method`, and `group` (`wired`, `wireless`, or `other`). TCP needs a `port`. HTTP(S) and RTSP accept `port` and `path`. An optional `mac` links a probe to a client page. HTTP(S) uses time to response headers, follows no redirects, and checks HTTPS certificates. RTSP checks a DESCRIBE response and identifies authentication-required responses. ICMP latency variation is the standard deviation of the replies in a three-attempt sample. A sleeping client or a client that filters ICMP can return no replies.
+Add or disable probe targets in **Settings**. Each target needs a unique label, a literal private IPv4 address, a method, and a group (`wired`, `wireless`, or `other`). TCP needs a port. HTTP(S) and RTSP accept a port and path. An optional device MAC links the probe to a client page. HTTP(S) measures time to response headers, follows no redirects, and checks HTTPS certificates. RTSP checks a DESCRIBE response and identifies authentication-required responses. ICMP latency variation is the standard deviation of the replies in a three-attempt sample.
 
-Thresholds, intervals, retention, and incident context windows are configurable. Restart after changes to the configuration file. In the browser’s custom range and incident time fields, include the UTC offset shown in the prefilled values, for example `2026-11-28T16:30:00-07:00`. SQL timestamps are stored in UTC.
+Advanced options such as intervals, thresholds, retention, incident windows, and device import can use the optional [configuration file](config.example.json). Set `SENTINEL_CONFIG` for a custom path, then restart after edits. Router and probe settings saved in the WebUI take precedence over the file. Use the UTC offset shown in prefilled incident times and custom ranges. SQL timestamps are stored in UTC.
 
 ## Operational checks
 

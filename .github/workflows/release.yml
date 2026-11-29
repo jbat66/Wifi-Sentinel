@@ -71,34 +71,50 @@ jobs:
           secrets="$scratch/data/wifi-sentinel-secrets"
           mkdir -p "$secrets"
           password=$(openssl rand -hex 24)
-          printf '%s\n' "$password" > "$secrets/web_password"
-          ssh-keygen -q -t ed25519 -N '' -f "$secrets/router_key"
+          ssh-keygen -q -t ed25519 -N '' -f "$scratch/fixture_key"
           chmod 0700 "$secrets"
-          chmod 0600 "$secrets/web_password" "$secrets/router_key"
-          cp config.example.json "$scratch/data/config.json"
           sudo chown -R 99:100 "$scratch/data"
           docker run -d --name "$container" --init --read-only --tmpfs /tmp \
             --tmpfs /data/wifi-sentinel-secrets:ro \
             --cap-drop ALL --security-opt no-new-privileges:true \
             --sysctl 'net.ipv4.ping_group_range=0 2147483647' \
-            -e SENTINEL_MODE=demo -e SENTINEL_CONFIG=/data/config.json \
-            -v "$scratch/data:/data" -v "$secrets:/run/ssh:ro" \
+            -e SENTINEL_MODE=demo \
+            -v "$scratch/data:/data" -v "$secrets:/run/ssh" \
             -p 127.0.0.1::8080 "$IMAGE:$RELEASE_TAG"
           host=$(docker port "$container" 8080/tcp)
           if ! curl -fsS --retry 12 --retry-all-errors --retry-delay 1 "http://$host/healthz"; then
             docker logs "$container"
             exit 1
           fi
-          curl -fsS -u "sentinel:$password" "http://$host/" > "$scratch/dashboard.html"
+          jar="$scratch/cookies"
+          csrf() { sed -n 's/.*name="csrf" value="\([0-9a-f]*\)".*/\1/p' | sed -n '1p'; }
+          setup=$(curl -fsS -c "$jar" "http://$host/setup" | csrf)
+          test -n "$setup"
+          curl -fsS -b "$jar" -c "$jar" --data-urlencode "csrf=$setup" \
+            --data-urlencode username=sentinel --data-urlencode "password=$password" \
+            --data-urlencode "confirm=$password" "http://$host/setup" >/dev/null
+          login=$(curl -fsS -b "$jar" -c "$jar" "http://$host/login" | csrf)
+          test -n "$login"
+          curl -fsS -b "$jar" -c "$jar" --data-urlencode "csrf=$login" \
+            --data-urlencode username=sentinel --data-urlencode "password=$password" "http://$host/login" >/dev/null
+          curl -fsS -b "$jar" "http://$host/" > "$scratch/dashboard.html"
           grep -q 'Report Network Problem' "$scratch/dashboard.html"
+          setting=$(curl -fsS -b "$jar" "http://$host/settings" | csrf)
+          test -n "$setting"
+          curl -fsS -b "$jar" --data-urlencode "csrf=$setting" \
+            --data-urlencode host=192.0.2.1 --data-urlencode "routerKey@$scratch/fixture_key" \
+            --data-urlencode "hostKey@$scratch/fixture_key.pub" "http://$host/settings" >/dev/null
           docker exec "$container" sh -ec '
             test "$(id -u):$(id -g)" = 99:100
             test "$(stat -c "%u:%g" /data/sentinel.sqlite)" = 99:100
-            test -r /run/ssh/web_password
-            test ! -w /run/ssh
-            test ! -e /data/wifi-sentinel-secrets/web_password
+            test ! -e /data/config.json
+            test ! -e /run/ssh/web_password
+            test -z "$(ls -A /data/wifi-sentinel-secrets)"
             ssh -T -G -F /dev/null 192.0.2.1 >/dev/null
-            ssh-keygen -y -f /run/ssh/router_key >/dev/null
+            for key in /run/ssh/managed-*/router_key; do
+              test "$(stat -c %a "$key")" = 600
+              ssh-keygen -y -f "$key" >/dev/null
+            done
           '
       - name: Publish GitHub release and image archive
         env:

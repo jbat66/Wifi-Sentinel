@@ -2,6 +2,7 @@ import { epoch } from './metrics.js';
 import { RouterDecoder, remoteScript, ssh } from './router.js';
 import { probe } from './probes.js';
 import { demoFrame, seedDemo } from './demo.js';
+import { routerReady } from './connection.js';
 
 const routerGroups=['radio','client','system','mesh','log'];
 export class Collector {
@@ -35,14 +36,18 @@ export class Collector {
       for (const g of groups) if (g!=='log') this.status(g,ts);
       return;
     }
+    const signal=this.controller.signal;
+    const router=this.config.router;
+    const decoder=this.decoder;
     let output;
     try {
-      output=await ssh(this.config.router,remoteScript(groups,this.config.router.bss),this.controller.signal);
+      output=await ssh(router,remoteScript(groups,router.bss),signal);
     } catch (error) {
-      if (!this.controller.signal.aborted) for (const g of groups) this.status(g,ts,error.message);
+      if (!signal.aborted) for (const g of groups) this.status(g,ts,error.message);
       return;
     }
-    const result=this.decoder.decode(output,groups,ts);
+    if (signal.aborted) return;
+    const result=decoder.decode(output,groups,ts);
     const limit=this.config.rawLimit;
     this.store.record(result.samples,result.events,limit ? {
       ts, source:groups.join(','), payload:Buffer.from(output).subarray(0,limit).toString('utf8'),
@@ -58,15 +63,16 @@ export class Collector {
     }
     const targets=this.config.probes.filter(p=>p.enabled);
     if (!targets.length) return;
-    for (let i=0;i<targets.length && !this.controller.signal.aborted;i+=6) {
+    const signal=this.controller.signal;
+    for (let i=0;i<targets.length && !signal.aborted;i+=6) {
       const chunk=await Promise.all(targets.slice(i,i+6).map(async target=>{
-        const {values,detail}=await probe(target,this.controller.signal);
+        const {values,detail}=await probe(target,signal);
         return {ts:epoch(),kind:'probe',subject:target.label,values,
           meta:{group:target.group,method:target.method,mac:target.mac,detail,host:target.host}};
       }));
-      if (!this.controller.signal.aborted) this.store.record(chunk);
+      if (!signal.aborted) this.store.record(chunk);
     }
-    if (!this.controller.signal.aborted) this.status('probe',ts);
+    if (!signal.aborted) this.status('probe',ts);
   }
   start() {
     const now=Date.now();
@@ -83,7 +89,7 @@ export class Collector {
       this.heartbeat=epoch();
       const now=Date.now();
       const due=routerGroups.filter(key=>this.next[key]<=now);
-      if (due.length && !this.routerBusy) {
+      if (due.length && !this.routerBusy && (this.config.mode==='demo' || routerReady(this.config))) {
         schedule(due,now);
         this.routerBusy=true;
         this.track(this.runRouter(due).finally(()=>{this.routerBusy=false;}));
@@ -100,6 +106,14 @@ export class Collector {
     };
     this.timer=setInterval(tick,750);
     tick();
+  }
+  reconfigure() {
+    this.controller.abort();
+    this.controller=new AbortController();
+    this.decoder=new RouterDecoder(this.config);
+    const now=Date.now();
+    for (const key of [...routerGroups,'probe']) this.next[key]=now;
+    this.store.db.exec('DELETE FROM collection');
   }
   async stop() {
     clearInterval(this.timer);

@@ -5,7 +5,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 99 --gid 100 --create-home --home-dir /home/sentinel sentinel
 WORKDIR /app
-COPY package.json config.example.json ./
+COPY package.json VERSION config.example.json ./
 COPY src ./src
 COPY public ./public
 
@@ -13,7 +13,8 @@ ENV NODE_ENV=production \
     SENTINEL_BIND=0.0.0.0 \
     SENTINEL_PORT=8080 \
     SENTINEL_DATABASE=/data/sentinel.sqlite \
-    SENTINEL_PASSWORD_FILE=/run/ssh/web_password
+    SENTINEL_CONFIG=/data/config.json \
+    SENTINEL_SECRETS_DIR=/run/ssh
 
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=4s --start-period=10s --retries=3 \

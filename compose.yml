@@ -7,9 +7,7 @@ services:
     environment:
       TZ: "${TZ:-America/Denver}"
       SENTINEL_MODE: "${SENTINEL_MODE:-live}"
-      SENTINEL_CONFIG: /data/config.json
       SENTINEL_DATABASE: /data/sentinel.sqlite
-      SENTINEL_USER: "${SENTINEL_USER:-sentinel}"
     ports:
       - "${BIND_IP:-127.0.0.1}:${WEB_PORT:-8080}:8080"
     volumes:
@@ -21,7 +19,6 @@ services:
       - type: bind
         source: "${SSH_DIR:-/mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets}"
         target: /run/ssh
-        read_only: true
         bind:
           create_host_path: false
     read_only: true

@@ -10,11 +10,11 @@ curl -fL https://raw.githubusercontent.com/jbat66/Wifi-Sentinel/main/unraid/my-W
   -o /boot/config/plugins/dockerMan/templates-user/my-WiFi-Sentinel.xml
 ```
 
-Before clicking Apply, prepare the [appdata directory](#prepare-the-host) and [credential files](#add-credentials) below. For the template, skip `.env` and Compose commands. The container uses UID/GID `99:100`, which matches Unraid’s `nobody:users`. Put `config.json` in appdata and keep the router key, verified `known_hosts`, and dashboard password in the separate credential directory.
+Before clicking Apply, check the [appdata directory permissions](#prepare-the-host). For the template, skip `.env` and Compose commands. The container uses UID/GID `99:100`, which matches Unraid’s `nobody:users`.
 
-In the WebGUI, choose **Docker → Add Container → User templates → WiFi-Sentinel**. Review the two path mappings and the dashboard port, then select **Apply**. Open **WebUI** from the container menu and sign in as `sentinel` with the password from `web_password`. The template uses bridge networking and exposes the selected dashboard port on Thor. Keep it reachable only from trusted networks.
+In the WebGUI, choose **Docker → Add Container → User templates → WiFi-Sentinel**. Review the two path mappings and the dashboard port, then select **Apply**. Open **WebUI** from the container menu, create an administrator, and sign in. Open the **Settings** gear to configure the router. The template uses bridge networking and exposes the selected port on Thor. Keep it reachable only from trusted networks.
 
-If you already saved the earlier template, edit **Repository** in Unraid and set it to `ghcr.io/jbat66/wifi-sentinel:latest`. Keep your chosen host port and both path mappings, then click **Apply**. For later updates, use the Docker tab’s update controls. Appdata stays on Thor.
+If upgrading an earlier template, keep your chosen host port and both host paths. Use the current template or change the **Credentials directory** access mode to **Read/Write** so Settings can save router keys. Earlier versions can migrate their existing `web_password` to an administrator password hash on startup. Existing SQLite history stays in appdata. Deleting the appdata directory removes the database and any saved credentials inside it.
 
 ### Load a prebuilt release if the registry is unavailable
 
@@ -34,37 +34,19 @@ In the Unraid terminal, create the appdata and credential directories. Use a wri
 
 ```sh
 mkdir -p /mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets
-if [ ! -e /mnt/user/appdata/wifi-sentinel/config.json ]; then
-  curl -fL https://raw.githubusercontent.com/jbat66/Wifi-Sentinel/main/config.example.json \
-    -o /mnt/user/appdata/wifi-sentinel/config.json
-fi
+chown 99:100 /mnt/user/appdata/wifi-sentinel /mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets
+chmod 0700 /mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets
 ```
 
-Edit the copy of `config.json` to match the router. Leave the SSH identity and `knownHosts` paths as shown for the Compose deployment. The default example probes are disabled. Configure the router, gateway, AiMesh node, and selected devices as enabled targets when ready. A gateway or a dedicated wired device is a useful wired control.
+Fresh installs create the database automatically and do not require `config.json`, `web_password`, or machine-specific files on the host. The paths above use the template defaults. If you changed the paths or Compose user, use the corresponding paths and IDs.
 
-## Add credentials
+## Connect a router
 
-Place these three files in the credentials directory from the template (`/mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets` by default), or the `SSH_DIR` from `.env` if using Compose. The container mounts the directory read-only at `/run/ssh`. The extra read-only tmpfs mount at `/data/wifi-sentinel-secrets` hides the second path through the writable appdata mount. If migrating an existing container, stop it before relocating credential files and update its credentials directory mapping. Keep the appdata mapping and database in place.
+In **Settings**, enter the router host, SSH port, name, and SSH username. Paste an unencrypted OpenSSH private key authorized by the router and the router’s verified SSH public host key or trusted `known_hosts` entry. Leave the key fields blank on later saves to keep the existing keys. If the host or port changes, provide the verified key for the new endpoint. Save the settings to start collection. You can also add enabled probes for the router, gateway, AiMesh node, and selected devices.
 
-| Host filename | Contents |
-| --- | --- |
-| `router_key` | The OpenSSH private key authorized for the router. An OpenSSH-formatted key can be renamed regardless of its old extension. Transfer it securely and keep it out of the checkout. |
-| `known_hosts` | A verified host-key entry for the exact `router.host` and port used by the app. For nonstandard ports, OpenSSH uses `[host]:port`. A trusted existing OpenSSH `known_hosts` entry can be reused when the host string matches. |
-| `web_password` | A new dashboard password with at least 12 characters. The default username is `sentinel` and can be changed in `.env`. |
+To look up a known host entry, run `ssh-keygen -F <router-address>` on a machine that already trusts the router. Use `[host]:port` for a nonstandard port or the SSH alias if that is how it was verified. If you have no trusted entry, compare the host key fingerprint with the router before saving it. The dashboard displays the state of collection if SSH cannot connect or trust the key.
 
-If the existing router entry is hashed, a matching entry can still be selected with `ssh-keygen -F <router-address>` on the machine where the router is already trusted. Omit the comment line when copying it. If there is no matching entry, verify the SSH fingerprint against the router or another trusted connection before enrolling it.
-
-Use ownership `99:100` with the template or the default Compose settings. If you override the Compose user, match file ownership to the configured IDs. Use `0700` on the secret directory and `0600` on the files. The application process only needs read access to secrets and needs write access to appdata.
-
-```sh
-chown 99:100 /mnt/user/appdata/wifi-sentinel /mnt/user/appdata/wifi-sentinel/config.json
-secrets=/mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets
-chown 99:100 "$secrets" "$secrets/router_key" "$secrets/known_hosts" "$secrets/web_password"
-chmod 0700 "$secrets"
-chmod 0600 "$secrets/router_key" "$secrets/known_hosts" "$secrets/web_password"
-```
-
-If you previously assigned this app’s files to `1000:1000`, stop the container, run the ownership commands above, and change any existing SQLite files to `99:100` before starting the new image. Keep the database and its journal files together. An existing Compose `.env` with `PUID=1000` and `PGID=1000` still selects that user until edited.
+The app saves keys with mode `0600` in a private subdirectory of the `/run/ssh` mount. The default host directory is `/mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets`. The temporary mount at `/data/wifi-sentinel-secrets` hides the duplicate path through appdata. Keys stay on Thor and are excluded from the SQLite backup. When pasting credentials across a network you do not trust, use an HTTPS proxy and set `SENTINEL_SECURE_COOKIES=true`.
 
 ## Start with Compose
 
@@ -109,4 +91,4 @@ chown 99:100 "$appdata/sentinel.sqlite"
 docker compose up -d
 ```
 
-Proceed past verification only after it returns success. Keep the previous database files together until the restored service has sampled successfully. Router and web credentials are supplied separately and are not contained in the SQLite backup.
+Proceed past verification only after it returns success. Keep the previous database files together until the restored service has sampled successfully. The SQLite backup includes the administrator’s password hash and saved router settings. Keep the credentials directory separately or re-enter the SSH keys in Settings after restoring.

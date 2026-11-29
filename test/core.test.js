@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir,mkdtemp,readFile,rm,writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { generateKeyPairSync } from 'node:crypto';
 import { Store } from '../src/store.js';
 import { settings } from '../src/config.js';
 import { RouterDecoder,radioFields,stationFields,remoteScript } from '../src/router.js';
@@ -9,6 +10,60 @@ import { parsePing } from '../src/probes.js';
 import { readTime,timeField } from '../src/time.js';
 import { start } from '../src/main.js';
 import { epoch } from '../src/metrics.js';
+
+function browser(port) {
+  const origin=`http://127.0.0.1:${port}`;
+  const jar=new Map();
+  let csrf='';
+  const req=async(path,init={})=>{
+    const cookie=[...jar].map(([key,value])=>`${key}=${value}`).join('; ');
+    const response=await fetch(origin+path,{redirect:'manual',...init,headers:{Cookie:cookie,...init.headers}});
+    for (const header of response.headers.getSetCookie()) {
+      const [name,value]=header.split(';')[0].split('=');
+      if (value) jar.set(name,value);
+      else jar.delete(name);
+    }
+    return response;
+  };
+  const page=async path=>{
+    const response=await req(path);
+    const html=await response.text();
+    csrf=html.match(/name="csrf" value="([0-9a-f]+)"/)?.[1] ?? csrf;
+    return html;
+  };
+  const submit=(path,fields,token=csrf,headers={})=>req(path,{method:'POST',headers,body:new URLSearchParams({...fields,csrf:token})});
+  return {origin,jar,req,page,submit};
+}
+const uiPassword='test-password-only';
+async function register(client) {
+  assert.match(await client.page('/setup'),/Create administrator/);
+  const setup=await client.submit('/setup',{username:'owner',password:uiPassword,confirm:uiPassword});
+  assert.equal(setup.headers.get('location'),'/login?created=yes');
+}
+async function logIn(client) {
+  assert.match(await client.page('/login'),/Sign in/);
+  const login=await client.submit('/login',{username:'owner',password:uiPassword});
+  assert.equal(login.headers.get('location'),'/');
+  assert.match(login.headers.getSetCookie().find(c=>c.startsWith('sentinel_session=')),/HttpOnly; SameSite=Lax/);
+  return client.page('/');
+}
+
+function testKey() {
+  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+  const text=value=>{
+    const bytes=Buffer.from(value),size=Buffer.alloc(4);
+    size.writeUInt32BE(bytes.length);
+    return Buffer.concat([size,bytes]);
+  };
+  const x=Buffer.from(publicKey.export({format:'jwk'}).x,'base64url');
+  const seed=Buffer.from(privateKey.export({format:'jwk'}).d,'base64url');
+  const wire=Buffer.concat([text('ssh-ed25519'),text(x)]);
+  const prefix=Buffer.alloc(8);prefix.writeUInt32BE(1,4);
+  const body=Buffer.concat([Buffer.alloc(8),text('ssh-ed25519'),text(x),text(Buffer.concat([seed,x])),text('fixture')]);
+  const pad=Buffer.from(Array.from({length:8-body.length%8},(_,i)=>i+1));
+  const blob=Buffer.concat([Buffer.from('openssh-key-v1\0'),text('none'),text('none'),prefix,text(wire),text(Buffer.concat([body,pad]))]);
+  return {private:`-----BEGIN OPENSSH PRIVATE KEY-----\n${blob.toString('base64')}\n-----END OPENSSH PRIVATE KEY-----`,public:`ssh-ed25519 ${wire.toString('base64')}`};
+}
 
 const radio=`version: 4
 chspec tx inbss obss nocat nopkt doze txop goodtx badtx glitch badplcp knoise idle busy timestamps
@@ -154,19 +209,16 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
   await mkdir('local',{recursive:true});
   const dir=await mkdtemp('local/browser-test-');
   const file=join(dir,'test.sqlite');
-  const password='test-password-only';
-  const auth='Basic '+Buffer.from('sentinel:'+password).toString('base64');
   const config=settings({database:file});
-  config.password=password;
   config.port=0;
   const app=await start(config);
-  const base=`http://127.0.0.1:${app.server.address().port}`;
-  const req=(path,init={})=>fetch(base+path,{redirect:'manual',...init,headers:{Authorization:auth,...init.headers}});
-  const submit=(path,params,csrf=app.ctx.csrf)=>req(path,{method:'POST',body:new URLSearchParams({...params,csrf})});
+  const client=browser(app.server.address().port);
+  const {req,submit}=client;
   try {
-    assert.equal((await fetch(base+'/')).status,401);
-    assert.equal((await fetch(base+'/healthz')).status,200);
-    const home=await (await req('/')).text();
+    assert.equal((await req('/')).headers.get('location'),'/setup');
+    assert.equal((await req('/healthz')).status,200);
+    await register(client);
+    const home=await logIn(client);
     assert.match(home,/Report Network Problem/);
     assert.match(home,/Example incident/);
     assert.equal((await submit('/incidents/report',{},'wrong')).status,400);
@@ -200,6 +252,51 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     assert.equal((await submit(path+'/delete',{})).status,303);
     assert.equal(app.ctx.store.incident(id),undefined);
     assert.equal((await req('/api/incidents')).status,404);
+  } finally {
+    await app.stop();
+    await rm(dir,{recursive:true,force:true});
+  }
+});
+
+test('clean live setup, settings and probes persist, logout invalidates the session',async()=>{
+  await mkdir('local',{recursive:true});
+  const dir=await mkdtemp('local/settings-test-');
+  const file=join(dir,'live.sqlite');
+  const options={mode:'live',database:file,secretDir:join(dir,'wifi-sentinel-secrets')};
+  const run=async()=>{const config=settings(options);config.port=0;return start(config);};
+  let app=await run();
+  try {
+    let client=browser(app.server.address().port);
+    assert.equal((await client.req('/settings')).headers.get('location'),'/setup');
+    await register(client);
+    await client.page('/login');
+    assert.equal((await client.submit('/login',{username:'owner',password:'wrong'})).status,401);
+    const home=await logIn(client);
+    assert.match(home,/Router configuration needed/);
+    assert.match(home,/America\/Denver/);
+    assert.match(home,/v20\d\d\.\d\d\.\d\d\.\d+/);
+    assert.match(await client.page('/settings'),/data-settings-dialog/);
+    assert.equal((await client.submit('/settings',{host:'router.local',routerKey:'not a key'})).status,400);
+    const key=testKey();
+    const fields={host:'router.local',port:'2222',routerName:'Living Room',routerUser:'admin',routerKey:key.private,hostKey:key.public,
+      probe_0_label:'Gateway',probe_0_host:'192.168.1.1',probe_0_group:'wired',probe_0_method:'icmp'};
+    assert.equal((await client.submit('/settings',fields,undefined,{Origin:'https://elsewhere.invalid'})).status,400);
+    assert.equal((await client.submit('/settings',fields)).headers.get('location'),'/settings?saved=yes');
+    assert.equal((await readFile(app.ctx.config.router.knownHosts,'utf8')).trim(),`[router.local]:2222 ${key.public}`);
+    assert.doesNotMatch(await client.page('/settings'),/BEGIN OPENSSH PRIVATE KEY-----\n/);
+    assert.equal(app.ctx.connection.read().router.host,'router.local');
+    assert.doesNotMatch(JSON.stringify(app.ctx.connection.read()),/OPENSSH/);
+    assert.notEqual(app.ctx.auth.admin().password_hash,uiPassword);
+    assert.equal((await client.submit('/logout',{})).headers.get('location'),'/login');
+    assert.equal((await client.req('/')).headers.get('location'),'/login');
+    await app.stop();
+    app=await run();
+    client=browser(app.server.address().port);
+    assert.equal((await client.req('/setup')).headers.get('location'),'/login');
+    assert.doesNotMatch(await logIn(client),/Router configuration needed/);
+    assert.match(await client.page('/settings'),/Gateway/);
+    assert.equal(app.ctx.config.probes[0].enabled,false);
+    assert.equal(app.ctx.config.router.port,2222);
   } finally {
     await app.stop();
     await rm(dir,{recursive:true,force:true});

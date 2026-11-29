@@ -1,6 +1,7 @@
 import { bands, epoch, metrics, severities, symptoms } from './metrics.js';
 import { incidentAnalysis, observations } from './analysis.js';
 import { readTime, stamp, timeField } from './time.js';
+import { routerReady } from './connection.js';
 
 export const escape = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const h=escape;
@@ -14,6 +15,7 @@ const symbol = (name) => {
     incidents:'M12 3 2 20h20zm0 6v5m0 3v.1',
     storage:'M3 6c0-2 4-3 9-3s9 1 9 3-4 3-9 3-9-1-9-3v12c0 2 4 3 9 3s9-1 9-3V6M3 12c0 2 4 3 9 3s9-1 9-3',
     report:'M12 5v14M5 12h14',
+    gear:'M12 8.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4zM10.4 2h3.2l.7 2.7 2 .9 2.5-1.4 2.2 2.2-1.4 2.5.9 2 2.7.7v3.2l-2.7.7-.9 2 1.4 2.5-2.2 2.2-2.5-1.4-2 .9-.7 2.7h-3.2l-.7-2.7-2-.9-2.5 1.4L3 20l1.4-2.5-.9-2-2.7-.7v-3.2l2.7-.7.9-2L3 6.4l2.2-2.2 2.5 1.4 2-.9z',
   };
   return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
 };
@@ -39,16 +41,14 @@ const freshAge=(ctx,key,min=90)=>Math.max(min,(ctx.config.intervals[key] ?? 3000
 const apNames=store=>new Map(['radio','client','mesh'].flatMap(k=>store.recent(k).map(row=>[row.ap,row.meta.apName || row.ap])).filter(([key])=>key));
 function statusText(ctx) {
   if (ctx.config.mode==='demo') return {label:'Simulation',tone:'warn'};
+  if (!routerReady(ctx.config)) return {label:'Setup needed',tone:'warn'};
   const statuses=ctx.store.collection();
   if (!statuses.length) return {label:'Starting collection',tone:'neutral'};
   const relevant=['radio','client','system','mesh','log'];
   return relevant.every(key=>freshness(key,ctx).ok)
     ? {label:'Collecting live',tone:'good'} : {label:'Collection degraded',tone:'warn'};
 }
-export function layout(ctx,title,tab,content) {
-  const status=statusText(ctx);
-  const nav=[['overview','Overview','/'],['history','History','/history'],['clients','Clients','/clients'],
-    ['incidents','Incidents','/incidents'],['storage','Storage','/storage']];
+function documentHead(title) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${h(title)} · WiFi Sentinel</title>
@@ -57,12 +57,81 @@ export function layout(ctx,title,tab,content) {
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
 <link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png">
 <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png">
-<link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
+<link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>`;
+}
+export function layout(ctx,title,tab,content) {
+  const status=statusText(ctx);
+  const nav=[['overview','Overview','/'],['history','History','/history'],['clients','Clients','/clients'],
+    ['incidents','Incidents','/incidents'],['storage','Storage','/storage']];
+  return `${documentHead(title)}
 <body><aside class="rail"><a href="/" class="brand"><img src="/icon-192.png" alt="" width="37" height="37"><strong>WiFi Sentinel</strong></a>
 <nav aria-label="Main navigation">${nav.map(([key,name,path])=>`<a href="${path}"${tab===key?' aria-current="page"':''}>${symbol(key)}${h(name)}</a>`).join('')}</nav>
-<div class="rail-foot">${pill(status.label,status.tone)}<span>${h(ctx.config.zone.replaceAll('_',' '))}</span></div></aside>
+<div class="rail-foot"><a href="/settings" class="settings-link"${tab==='settings'?' aria-current="page"':''}>${symbol('gear')}Settings</a>
+<div class="rail-status">${pill(status.label,status.tone)}<span>${h(ctx.config.zone.replaceAll('_',' '))}</span><span>${h(ctx.version)}</span></div></div></aside>
 <main class="main">${content}<footer>WiFi Sentinel <span>${h(status.label)}</span></footer></main>
 <div class="chart-tooltip" hidden role="status"></div></body></html>`;
+}
+export function authPage(ctx,setup,error='',username='',created=false) {
+  const title=setup?'Create administrator':'Sign in';
+  return `${documentHead(title)}
+<body class="account-page"><main class="account-card">
+<div class="account-brand"><img src="/icon-192.png" alt="" width="48" height="48"><strong>WiFi Sentinel</strong></div>
+<h1>${title}</h1><p class="muted">${setup?'Create this server’s administrator account to get started.':'Sign in to view your network and incidents.'}</p>
+${created&&!setup?'<p class="notice" role="status">Administrator created. Sign in to configure your router.</p>':''}
+${error?`<p class="form-message" role="alert">${h(error)}</p>`:''}
+<form class="stack" action="${setup?'/setup':'/login'}" method="post">${token(ctx)}
+<label>Username<input name="username" autocomplete="username" value="${h(username)}" maxlength="64" required autofocus></label>
+<label>Password<input type="password" name="password" autocomplete="${setup?'new-password':'current-password'}" ${setup?'minlength="12" ':''}maxlength="256" required></label>
+${setup?'<label>Confirm password<input type="password" name="confirm" autocomplete="new-password" minlength="12" maxlength="256" required></label><p class="muted">Use at least 12 characters.</p>':''}
+<button class="primary">${title}</button></form>
+<div class="account-version">${h(ctx.version)}</div></main></body></html>`;
+}
+function probeFields(index,probe={}) {
+  const name=key=>`probe_${index}_${key}`;
+  const input=(key,label,attrs='')=>`<label>${label}<input name="${name(key)}" value="${h(probe[key])}" ${attrs}></label>`;
+  return `<fieldset class="probe-row"><legend>${h(probe.label || 'Probe')}</legend>
+<div class="settings-fields">${input('label','Label','maxlength="60"')}${input('host','IP address','placeholder="192.168.1.10" maxlength="15"')}
+<label>Method<select name="${name('method')}">${['icmp','tcp','http','https','rtsp'].map(m=>option(m,m.toUpperCase(),probe.method ?? 'icmp')).join('')}</select></label>
+<label>Connection<select name="${name('group')}">${['other','wired','wireless'].map(g=>option(g,g[0].toUpperCase()+g.slice(1),probe.group ?? 'other')).join('')}</select></label>
+${input('port','Port','type="number" min="1" max="65535" placeholder="Default for method"')}
+${input('path','HTTP or RTSP path','maxlength="300" placeholder="/"')}
+${input('mac','Device MAC (optional)','maxlength="17"')}</div>
+<div class="probe-actions">${checkbox(name('enabled'),'1','Enabled',probe.enabled!==false)}
+<button type="button" data-remove-probe>Remove probe</button></div></fieldset>`;
+}
+export function settingsPage(ctx,error='',saved=false,fields) {
+  const router=ctx.config.router;
+  const field=(key,value)=>h(fields?.get(key) ?? value);
+  const configured=routerReady(ctx.config);
+  let probes=ctx.config.probes;
+  if (fields) {
+    const indexes=[...new Set([...fields.keys()].map(k=>/^probe_(\d{1,3})_label$/.exec(k)?.[1]).filter(Boolean))].slice(0,40);
+    probes=indexes.map(index=>Object.fromEntries(['label','host','method','group','port','path','mac','enabled'].map(key=>[
+      key,key==='enabled'?fields.get(`probe_${index}_${key}`)==='1':fields.get(`probe_${index}_${key}`),
+    ])));
+  }
+  return layout(ctx,'Settings','settings',`<dialog open class="settings-dialog" aria-labelledby="settings-title" data-settings-dialog>
+<header class="dialog-head"><div><h1 id="settings-title">Settings</h1><p class="muted">Configure router access and optional device probes.</p></div>
+<a href="/" class="button" aria-label="Close settings">Close</a></header>
+${saved?'<p class="notice" role="status">Settings saved.</p>':''}
+${error?`<p class="form-message" role="alert">${h(error)} Private key fields are cleared after a submission.</p>`:''}
+<form class="stack settings-form" method="post" action="/settings">${token(ctx)}
+<section><h2>Router</h2><div class="settings-fields">
+<label>Host<input name="host" placeholder="192.168.1.1" value="${field('host',router.host)}" maxlength="253"></label>
+<label>SSH port<input name="port" type="number" min="1" max="65535" value="${field('port',router.port)}"></label>
+<label>Device name<input name="routerName" value="${field('routerName',router.name)}" maxlength="120"></label>
+<label>SSH username<input name="routerUser" value="${field('routerUser',router.user)}" maxlength="120" autocomplete="off"></label></div>
+<div class="stack key-fields"><label>SSH private key<textarea name="routerKey" maxlength="20000" autocomplete="off" spellcheck="false" placeholder="${configured?'Leave blank to keep the saved key':'-----BEGIN OPENSSH PRIVATE KEY-----'}"></textarea></label>
+<label>Verified SSH host key<textarea name="hostKey" maxlength="12000" autocomplete="off" spellcheck="false" placeholder="${configured?'Leave blank to keep the saved host key':'ssh-ed25519 AAAA…'}"></textarea></label></div>
+<p class="muted">Use an unencrypted OpenSSH private key. For the verified host key, paste the router’s public SSH host key or its trusted <code>known_hosts</code> entry.</p></section>
+<section><div class="section-line"><h2>Optional probes</h2><button type="button" data-add-probe>Add probe</button></div>
+<p class="muted">Probe private IPv4 addresses. ICMP needs no port. TCP needs a port. HTTP(S) and RTSP can use their default ports.</p>
+<p class="muted" data-probes-empty${probes.length?' hidden':''}>No probes configured.</p>
+<div data-probes class="stack">${probes.map((r,i)=>probeFields(i,r)).join('')}</div>
+<template data-probe-template>${probeFields('__INDEX__')}</template></section>
+<div class="dialog-actions"><button class="primary">Save settings</button></div></form>
+<form action="/logout" method="post" class="sign-out">${token(ctx)}<span>Signed in as ${h(ctx.session?.username)}</span><button type="submit">Sign out</button></form>
+</dialog>`);
 }
 function table(headers,rows,attribute='') {
   return `<div class="table-scroll"><table ${attribute}><thead><tr>${headers.map(c=>`<th scope="col">${h(c)}</th>`).join('')}</tr></thead>
@@ -224,6 +293,7 @@ export function dashboard(ctx) {
   const latestEvents=ctx.store.eventList(now-3600,now,600)
     .filter(e=>['driver-disconnect','disappearance','roam','band-change','backhaul-gap','radio-reset','dfs'].includes(e.type)).slice(0,6);
   return layout(ctx,'Network overview','overview',`${top('Network overview','Check Wi-Fi health and capture disruptions while they happen.',report(ctx))}
+${ctx.config.mode==='live'&&!routerReady(ctx.config)?`<section class="notice setup-notice"><div><strong>Router configuration needed</strong><p>Open Settings to add your router and SSH credentials before collection starts.</p></div>${link('/settings','Open settings','button')}</section>`:''}
 <div class="stats">${stat('Network health',overall,active.length?`${active.length} open incident${active.length===1?'':'s'}`:'No open incidents',
   overall==='Needs attention'?'warn-text':'')}${stat('Connected clients',clients.length||freshness('client',ctx).ok?String(clients.length):'—',
   `${weak.length} weak signal · ${hot.length} elevated retries`)}${stat('Router resources',fmt(system?.values.cpu,'%'),

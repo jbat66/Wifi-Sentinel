@@ -1,5 +1,6 @@
 **
 !package.json
+!VERSION
 !src/
 !src/**
 !public/

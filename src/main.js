@@ -1,5 +1,4 @@
 import { createServer } from 'node:http';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync, createReadStream, statSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { DatabaseSync, backup } from 'node:sqlite';
@@ -12,12 +11,10 @@ import { Store } from './store.js';
 import { Collector } from './collector.js';
 import { bands,severities,symptoms,epoch,parseJson } from './metrics.js';
 import { readTime } from './time.js';
+import { Auth, InputError, RateLimit } from './auth.js';
+import { ConnectionSettings } from './connection.js';
 import * as view from './views.js';
 
-export function equal(a,b) {
-  const hash=v=>createHash('sha256').update(v).digest();
-  return timingSafeEqual(hash(a),hash(b));
-}
 const assets=new Map([
   ['app.css','text/css'],
   ['app.js','text/javascript'],
@@ -27,7 +24,7 @@ const assets=new Map([
   ['icon-512.png','image/png'],
   ['icon-large.png','image/png'],
 ].map(([file,type])=>[`/${file}`,[type,readFileSync(new URL(`../public/${file}`,import.meta.url))]]));
-class InputError extends Error {}
+const version=readFileSync(new URL('../VERSION',import.meta.url),'utf8').trim();
 function formText(params,field,max) {
   const text=(params.get(field) ?? '').trim();
   if (text.length>max || /[\0\x01-\x08\x0b\x0c\x0e-\x1f]/.test(text)) throw new InputError(`Check the ${field} field.`);
@@ -52,7 +49,7 @@ export function parseIncident(params,current,now=epoch()) {
 function secure(res) {
   res.setHeader('X-Content-Type-Options','nosniff');
   res.setHeader('X-Frame-Options','DENY');
-  res.setHeader('Referrer-Policy','no-referrer');
+  res.setHeader('Referrer-Policy','same-origin');
   res.setHeader('Cache-Control','no-store');
   res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
 }
@@ -62,7 +59,9 @@ function send(res,body,status=200,type='text/html') {
 }
 function redirect(res,path) {res.writeHead(303,{Location:path});res.end();}
 async function form(req,ctx) {
+  const origin=req.headers.origin;
   if (req.headers['sec-fetch-site']==='cross-site'
+    || (origin && !['http://'+req.headers.host,'https://'+req.headers.host].includes(origin))
     || !/^application\/x-www-form-urlencoded(?:;|$)/i.test(req.headers['content-type'] ?? '')) {
     throw new InputError('The request did not come from a supported browser form.');
   }
@@ -70,11 +69,11 @@ async function form(req,ctx) {
   let size=0;
   for await (const chunk of req) {
     size+=chunk.length;
-    if (size>64000) throw new InputError('The form is too large.');
+    if (size>104000) throw new InputError('The form is too large.');
     chunks.push(chunk);
   }
   const params=new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
-  if (!equal(params.get('csrf') ?? '',ctx.csrf)) throw new InputError('Refresh the page and submit the form again.');
+  if (!ctx.auth.validCsrf(req,params.get('csrf') ?? '',ctx.session)) throw new InputError('Refresh the page and submit the form again.');
   return params;
 }
 const csvCell=value=>{
@@ -141,8 +140,8 @@ async function download(res,config,from,to,type,incident) {
   } finally { db.close(); }
 }
 async function backupFile(req,res,ctx) {
-  if (ctx.backupBusy) return send(res,view.message(ctx,'Backup in progress','Try again once the current backup completes.','/storage'),409);
-  ctx.backupBusy=true;
+  if (ctx.runtime.backupBusy) return send(res,view.message(ctx,'Backup in progress','Try again once the current backup completes.','/storage'),409);
+  ctx.runtime.backupBusy=true;
   let dir;
   let source;
   try {
@@ -156,7 +155,7 @@ async function backupFile(req,res,ctx) {
     await pipeline(createReadStream(path),res);
   } finally {
     source?.close();
-    ctx.backupBusy=false;
+    ctx.runtime.backupBusy=false;
     if (dir) await rm(dir,{recursive:true,force:true});
   }
 }
@@ -164,11 +163,11 @@ function healthy(ctx) {
   return epoch()-ctx.collector.heartbeat<30 && ctx.store.db.prepare('SELECT 1 AS ok').get().ok===1;
 }
 
-export function buildServer(ctx) {
-  const credential=Buffer.from(`${ctx.config.user}:${ctx.config.password}`).toString('base64');
+export function buildServer(application) {
   return createServer({requestTimeout:15000,headersTimeout:10000,maxHeaderSize:8192},async(req,res)=>{
     secure(res);
     let path='/';
+    const ctx={...application,session:application.auth.session(req),csrf:''};
     try {
       const url=new URL(req.url,'http://localhost');
       if (!req.url.startsWith('/') || req.url.startsWith('//') || url.host!=='localhost') throw new InputError('Invalid request path.');
@@ -178,15 +177,51 @@ export function buildServer(ctx) {
         const ready=healthy(ctx);
         return send(res,ready?'ok\n':'unavailable\n',ready?200:503,'text/plain');
       }
-      const auth=req.headers.authorization ?? '';
-      if (ctx.config.password && !equal(auth,`Basic ${credential}`)) {
-        res.setHeader('WWW-Authenticate','Basic realm="WiFi Sentinel", charset="UTF-8"');
-        return send(res,'WiFi Sentinel requires your configured username and password.',401,'text/plain');
-      }
       if (!['GET','POST'].includes(method)) return send(res,'Method not allowed',405,'text/plain');
       if (method==='GET' && assets.has(path)) {
         const [type,bytes]=assets.get(path);
         return send(res,bytes,200,type);
+      }
+      ctx.csrf=ctx.auth.csrfFor(req,res,ctx.session);
+      const admin=ctx.auth.admin();
+      if (!admin || !ctx.session) {
+        const entry=admin?'/login':'/setup';
+        if (path!==entry) return redirect(res,entry);
+        if (method==='GET') return send(res,view.authPage(ctx,!admin,'','',url.searchParams.get('created')==='yes'));
+        try {
+          const fields=await form(req,ctx);
+          const username=(fields.get('username') ?? '').trim();
+          const password=fields.get('password') ?? '';
+          if (!admin) {
+            ctx.auth.allowAttempt(req);
+            await ctx.auth.create(username,password,fields.get('confirm') ?? '');
+            return redirect(res,'/login?created=yes');
+          }
+          if (await ctx.auth.signIn(req,res,username,password)) return redirect(res,'/');
+          return send(res,view.authPage(ctx,false,'The username or password is incorrect.',username),401);
+        } catch(error) {
+          if (!(error instanceof InputError || error instanceof RateLimit)) throw error;
+          return send(res,view.authPage(ctx,!admin,error.message),error instanceof RateLimit?429:400);
+        }
+      }
+      if (path==='/login' || path==='/setup') return redirect(res,'/');
+      if (path==='/logout' && method==='POST') {
+        await form(req,ctx);
+        ctx.auth.signOut(res,ctx.session);
+        return redirect(res,'/login');
+      }
+      if (path==='/settings') {
+        if (method==='GET') return send(res,view.settingsPage(ctx,'',url.searchParams.get('saved')==='yes'));
+        let fields;
+        try {
+          fields=await form(req,ctx);
+          ctx.connection.save(fields);
+          ctx.collector.reconfigure();
+          return redirect(res,'/settings?saved=yes');
+        } catch(error) {
+          if (!(error instanceof InputError)) throw error;
+          return send(res,view.settingsPage(ctx,error.message,false,fields),400);
+        }
       }
       if (method==='GET') {
         const pages={'/':view.dashboard,'/clients':view.clients,'/history':view.history,'/incidents':view.incidents,'/storage':view.storage};
@@ -262,9 +297,15 @@ export async function start(config=loadSettings()) {
     throw new Error('Use different database paths for simulation and live data');
   }
   store.db.prepare("INSERT OR IGNORE INTO app_identity VALUES('mode',?)").run(config.mode);
-  for (const device of config.devices) store.addDevice(device);
+  let auth,connection;
+  try {
+    auth=new Auth(store,config);
+    await auth.migrate(config);
+    connection=new ConnectionSettings(store,config);
+    for (const device of config.devices) store.addDevice(device);
+  } catch(error) { store.close(); throw error; }
   const collector=new Collector(config,store);
-  const ctx={config,store,collector,csrf:randomBytes(32).toString('hex')};
+  const ctx={config,store,collector,auth,connection,version,runtime:{}};
   const server=buildServer(ctx);
   await new Promise((resolve,reject)=>{
     server.once('error',reject);
