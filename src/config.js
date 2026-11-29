@@ -16,11 +16,15 @@ function number(value, fallback, min, max, name) {
   return result;
 }
 export const lanAddress = address => {
-  if (!isIPv4(address)) return false;
+  if (typeof address!=='string' || !isIPv4(address)) return false;
   const [a, b, c] = address.split('.').map(Number);
   return a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31)
     || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254 && c > 0 && c < 255);
 };
+export function dnsSettings(address='') {
+  if (address && !lanAddress(address)) throw new Error('DNS server must be a private IPv4 address.');
+  return address;
+}
 export function routerSettings(r = {}) {
   const router = {
     host: (r.host ?? '').toLowerCase(), user: r.user ?? 'admin',
@@ -98,7 +102,7 @@ export function settings(input = {}, env = {}) {
   const legacyUser=text(env.SENTINEL_USER ?? input.user ?? 'sentinel','web user',64);
   return { mode, zone, bind, port, database, secretDir, legacyPasswordFile, legacyUser,
     secureCookies: env.SENTINEL_SECURE_COOKIES==='true' || input.secureCookies===true,
-    router, intervals, retention, thresholds, probes, devices, apNames,
+    router, intervals, retention, thresholds, probes, devices, apNames,dnsServer:dnsSettings(input.dnsServer),
     before: 60 * number(input.incidents?.beforeMinutes, 15, 1, 1440, 'incident context before'),
     after: 60 * number(input.incidents?.afterMinutes, 15, 1, 1440, 'incident context after'),
     baseline: 60 * number(input.incidents?.baselineMinutes, 60, 5, 1440, 'incident baseline'),

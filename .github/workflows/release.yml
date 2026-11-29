@@ -110,6 +110,7 @@ jobs:
             test ! -e /data/config.json
             test ! -e /run/ssh/web_password
             ssh -T -G -F /dev/null 192.0.2.1 >/dev/null
+            command -v nslookup >/dev/null
             for key in /run/ssh/managed-*/router_key; do
               test "$(stat -c %a "$key")" = 600
               test ! -e "/data/wifi-sentinel-secrets/${key#/run/ssh/}"

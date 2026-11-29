@@ -2,6 +2,7 @@ import { bands, epoch, metrics, severities, symptoms } from './metrics.js';
 import { incidentAnalysis, observations } from './analysis.js';
 import { readTime, stamp, timeField } from './time.js';
 import { routerReady } from './connection.js';
+import { dnsIdentity } from './dns.js';
 
 export const escape = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const h=escape;
@@ -122,7 +123,9 @@ ${error?`<p class="form-message" role="alert">${h(error)} Private key fields are
 <label>Host<input name="host" placeholder="192.168.1.1" value="${field('host',router.host)}" maxlength="253"></label>
 <label>SSH port<input name="port" type="number" min="1" max="65535" value="${field('port',router.port)}"></label>
 <label>Device name<input name="routerName" value="${field('routerName',router.name)}" maxlength="120"></label>
-<label>SSH username<input name="routerUser" value="${field('routerUser',router.user)}" maxlength="120" autocomplete="off"></label></div>
+<label>SSH username<input name="routerUser" value="${field('routerUser',router.user)}" maxlength="120" autocomplete="off"></label>
+<label>LAN DNS server (optional)<input name="dnsServer" value="${field('dnsServer',ctx.config.dnsServer)}" maxlength="15" placeholder="System DNS server"></label></div>
+<p class="muted">Use your LAN DNS server to look up client hostnames. Leave blank to use the container’s system DNS.</p>
 <div class="stack key-fields"><label>SSH private key<textarea name="routerKey" maxlength="20000" autocomplete="off" spellcheck="false" placeholder="${configured?'Leave blank to keep the saved key':'-----BEGIN OPENSSH PRIVATE KEY-----'}"></textarea></label>
 <label>Verified SSH host key<textarea name="hostKey" maxlength="12000" autocomplete="off" spellcheck="false" placeholder="${configured?'Leave blank to keep the saved host key':'ssh-ed25519 AAAA…'}"></textarea></label></div>
 <p class="muted">Use an unencrypted OpenSSH private key. For the verified host key, paste the router’s public SSH host key or its trusted <code>known_hosts</code> entry.</p></section>
@@ -136,7 +139,8 @@ ${error?`<p class="form-message" role="alert">${h(error)} Private key fields are
 </dialog>`);
 }
 function table(headers,rows,attribute='') {
-  return `<div class="table-scroll"><table ${attribute}><thead><tr>${headers.map(c=>`<th scope="col">${h(c)}</th>`).join('')}</tr></thead>
+  return `<div class="table-scroll"><table ${attribute}><thead><tr>${headers.map(c=>typeof c==='string'?`<th scope="col">${h(c)}</th>`:
+    `<th scope="col"${c.direction?` aria-sort="${c.direction==='asc'?'ascending':'descending'}"`:''}>${link(c.href,c.label,'sort-link')}${c.direction?` <span aria-hidden="true">${c.direction==='asc'?'▴':'▾'}</span>`:''}</th>`).join('')}</tr></thead>
 <tbody>${rows.map(row=>`<tr>${row.map(c=>`<td>${c ?? '—'}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
 function stat(label,value,caption,style='') {
@@ -226,9 +230,11 @@ const rangeLabels={'15m':'Last 15 minutes','1h':'Last hour','6h':'Last 6 hours',
 const rangeInputs=(ctx,range)=>`<label>Time range<select name="range">${Object.entries(rangeLabels).map(([id,l])=>option(id,l,range.range)).join('')}</select></label>
   <label class="custom-time">From <input name="from" value="${h(timeField(range.from,ctx.config.zone))}" maxlength="28"></label>
   <label class="custom-time">To <input name="to" value="${h(timeField(range.to,ctx.config.zone))}" maxlength="28"></label>`;
-function observationCards(list) {
+function observationCards(ctx,list) {
   return list.length?`<div class="observations">${list.map(o=>`<article class="observation">
-    <div class="eyebrow">${h(o.level)} · ${h(o.confidence)}</div><h3>${o.kind==='client' && o.subject?link(detailUrl(o.subject),o.title):h(o.title)}</h3>
+    <div class="eyebrow">${h(o.level)} · ${h(o.confidence)}</div>
+    ${Number.isFinite(o.ts)?`<time class="observation-time" datetime="${new Date(o.ts*1000).toISOString()}">${h(stamp(o.ts,ctx.config.zone))}</time>`:''}
+    <h3>${o.kind==='client' && o.subject?link(detailUrl(o.subject),o.title):h(o.title)}</h3>
     <p>${h(o.evidence)}</p><p class="recommendation">${h(o.action)}</p></article>`).join('')}</div>`
     :empty('No sustained conditions crossed the configured thresholds in this window.');
 }
@@ -324,6 +330,7 @@ export function dashboard(ctx) {
   const statuses=ctx.store.collection();
   const goodDate=statuses.reduce((latest,s)=>Math.max(latest,s.succeeded ?? 0),0);
   const devices=ctx.store.devices();
+  const dns=ctx.store.dnsNames(ctx.config.dnsServer);
   const affected=[...new Map([...weak,...hot].map(row=>[row.subject,row])).values()].slice(0,8);
   const latestEvents=ctx.store.eventList(now-3600,now,600)
     .filter(e=>['driver-disconnect','disappearance','roam','band-change','backhaul-gap','radio-reset','dfs'].includes(e.type)).slice(0,6);
@@ -341,11 +348,11 @@ ${chart(ctx,{rows:data,from:start,to:now,unit:'%',min:0,max:100,title:'Channel b
 ${section('Incidents',`${incidentsList(ctx,ctx.store.incidents(),true)}<div class="panel-link">${link('/incidents','View all incidents','text-link')}</div>`)}
 ${section('AiMesh & backhaul',meshOverview(ctx,now))}
 ${section('Clients to check',affected.length?table(['Device','AP and band','RSSI','Retries / packet'],affected.map(row=>[
-  link(detailUrl(row.subject),devices.get(row.subject)?.name || row.meta.name || row.subject),
+  link(detailUrl(row.subject),devices.get(row.subject)?.name || dns.get(dnsIdentity(row.subject,row.meta.ip?.trim()))?.hostname || row.meta.name || row.subject),
   h(`${row.meta.apName||row.ap} · ${row.band}`),h(fmt(row.values.rssi,'dBm')),h(fmt(row.values.retry,'',2)),
 ])):empty('No current client readings crossed the signal or retry threshold.'))}
 ${section('Active probes',activeProbes(ctx,probes),'span-two')}
-${section('Recent observations',observationCards(list.slice(0,6)),'span-two')}
+${section('Recent observations',observationCards(ctx,list.slice(0,6)),'span-two')}
 ${section('Recent connection and driver events',showEvents(ctx,latestEvents))}
 ${section('Data collection',`<p class="muted">Last successful sample ${h(goodDate?stamp(goodDate,ctx.config.zone):'—')}</p>
   ${statuses.length?table(['Source','Last successful','Status'],statuses.map(s=>[
@@ -356,37 +363,58 @@ ${section('Data collection',`<p class="muted">Last successful sample ${h(goodDat
 }
 function visibleClients(ctx) {
   const saved=ctx.store.devices(), latest=ctx.store.latestDevices();
+  const dns=ctx.store.dnsNames(ctx.config.dnsServer);
   const current=new Map(latest.map(row=>[row.subject,row]));
   const now=epoch();
   return [...new Set([...current.keys(),...saved.keys()])].map(mac=>{
     const row=current.get(mac);
-    return {mac,profile:saved.get(mac) ?? {}, row,
+    return {mac,profile:saved.get(mac) ?? {},row,hostname:dns.get(dnsIdentity(mac,row?.meta.ip?.trim()))?.hostname,
+      manufacturer:row?.meta.vendor?.trim(),lastSeen:row?.meta.lastSeen ?? row?.ts,
       active:!!row && now-(row.meta.lastSeen ?? row.ts)<=freshAge(ctx,'client',210)};
   });
 }
-const deviceLabel=record=>record.profile.name || record.row?.meta.name || record.mac;
+const deviceLabel=record=>record.profile.name || record.hostname || record.row?.meta.name || record.mac;
+const clientSort={
+  device:deviceLabel,hostname:r=>r.hostname,mac:r=>r.mac,manufacturer:r=>r.manufacturer,
+  ap:r=>r.row?.meta.apName || r.row?.ap,band:r=>r.row?.band,last:r=>r.lastSeen,
+};
+const collation=new Intl.Collator('en-US',{numeric:true,sensitivity:'base'});
 export function clients(ctx,params) {
   const all=visibleClients(ctx);
   const needle=(params.get('q') ?? '').slice(0,100).toLowerCase();
   const ap=params.get('ap') ?? '';
   const attached=params.get('attached') ?? '';
-  const order=(a,b)=>Number(b.active)-Number(a.active)||deviceLabel(a).localeCompare(deviceLabel(b));
+  const sort=Object.hasOwn(clientSort,params.get('sort'))?params.get('sort'):'';
+  const dir=['asc','desc'].includes(params.get('dir'))?params.get('dir'):sort==='last'?'desc':'asc';
+  const order=(a,b)=>{
+    if (!sort) return Number(b.active)-Number(a.active)||collation.compare(deviceLabel(a),deviceLabel(b));
+    const left=clientSort[sort](a),right=clientSort[sort](b);
+    if (!left || !right) return Number(!left)-Number(!right)||collation.compare(a.mac,b.mac);
+    const difference=sort==='last'?left-right:collation.compare(left,right);
+    return difference*(dir==='asc'?1:-1)||collation.compare(a.mac,b.mac);
+  };
   const visible=all.filter(i=>(!ap || i.row?.ap===ap) && (attached!=='yes'||i.active)
-    && (!needle || [deviceLabel(i),i.mac,i.row?.meta.ip,i.profile.location,i.profile.type].some(x=>x?.toLowerCase().includes(needle)))).sort(order);
+    && (!needle || [deviceLabel(i),i.hostname,i.manufacturer,i.mac,i.row?.meta.ip,i.profile.location,i.profile.type].some(x=>x?.toLowerCase().includes(needle)))).sort(order);
   const names=apNames(ctx.store);
+  const header=(key,label)=>({label,direction:sort===key?dir:'',href:query('/clients',{
+    q:needle,ap,attached,sort:key,dir:sort===key?(dir==='asc'?'desc':'asc'):key==='last'?'desc':'asc',
+  })});
   return layout(ctx,'Wireless clients','clients',`${top('Wireless clients','Compare associations on the main router and AiMesh access points.',report(ctx))}
 ${section('Device roster',`<form class="filters" method="get" action="/clients">
-  <label>Find a device<input name="q" placeholder="Name, IP, or MAC" value="${h(needle)}"></label>
+  <label>Find a device<input name="q" placeholder="Hostname, name, IP, or MAC" value="${h(needle)}"></label>
+  ${sort?`<input type="hidden" name="sort" value="${h(sort)}"><input type="hidden" name="dir" value="${dir}">`:''}
   <label>Access point<select name="ap">${option('','All access points',ap)}${[...names].map(([id,l])=>option(id,l,ap)).join('')}</select></label>
   <label>Connection<select name="attached">${option('','All known devices',attached)}${option('yes','Recently observed',attached)}</select></label>
   <button type="submit">Apply filters</button></form>
   <p class="muted">${visible.length} of ${all.length} known devices · ${visible.filter(i=>i.active).length} recently observed</p>
-  ${visible.length?table(['Device','Access point','Band','Signal','TX / RX PHY rate','Last seen'],visible.map(i=>{
+  ${visible.length?table([header('device','Device'),header('hostname','Hostname'),header('mac','MAC address'),
+    header('manufacturer','Manufacturer'),header('ap','Access point'),header('band','Band'),'Signal','TX / RX PHY rate',header('last','Last seen')],visible.map(i=>{
     const r=i.row,m=r?.meta,v=r?.values;
-    return [`${link(detailUrl(i.mac),deviceLabel(i))}<span class="cell-sub">${h(m?.ip || i.mac)}${i.profile.location?' · '+h(i.profile.location):''}</span>`,
+    return [`${link(detailUrl(i.mac),deviceLabel(i))}<span class="cell-sub">${h([m?.ip,i.profile.location].filter(Boolean).join(' · '))}</span>`,
+      h(i.hostname || '—'),h(i.mac),h(i.manufacturer || '—'),
       m?`${h(m.apName || r.ap)}${i.active?'':`<span class="cell-sub">Last observed here</span>`}`:'—',
       h(r?.band || '—'),h(fmt(v?.rssi,'dBm')),h(`${fmt(v?.txRate,'Mbps')} / ${fmt(v?.rxRate,'Mbps')}`),
-      h(r?stamp(m.lastSeen??r.ts,ctx.config.zone):'—')];
+      h(stamp(i.lastSeen,ctx.config.zone))];
   })):empty('No devices match these filters.')}`)}`);
 }
 export function clientDetail(ctx,mac,params) {
@@ -417,7 +445,9 @@ ${section('Connection measurements',`<form class="filters" method="get">${rangeI
   ${times.error?`<p class="form-message" role="alert">${h(times.error)}</p>`:''}
   ${chart(ctx,{rows:getSeries(ctx,'client',key,times.from,times.to,{subject:mac}),...times,unit,title:metricTitle,markers:marks,gap:100})}
   <p class="muted">${h([meta.iface,meta.auth,meta.protocol,meta.powerSave,meta.source].filter(Boolean).join(' · '))}</p>`)}
-${section('Device settings',`<form class="stack" method="post" action="${detailUrl(mac)}">${token(ctx)}
+${section('Device settings',`<dl class="device-identity"><dt>Hostname</dt><dd>${h(record.hostname || '—')}</dd>
+  <dt>Manufacturer</dt><dd>${h(record.manufacturer || '—')}</dd></dl>
+  <form class="stack" method="post" action="${detailUrl(mac)}">${token(ctx)}
   ${fields.map(field=>`<label>${h(field==='name'?'Friendly name':field[0].toUpperCase()+field.slice(1))}
     ${field==='notes'?`<textarea name="notes" maxlength="1000">${h(profile.notes)}</textarea>`
       :`<input name="${field}" value="${h(profile[field])}" maxlength="120">`}</label>`).join('')}
@@ -429,7 +459,7 @@ ${pSeries.length?chart(ctx,{rows:pSeries,...times,unit:'ms',title:'Probe respons
 ${lossSeries.length?chart(ctx,{rows:lossSeries,...times,unit:'%',title:'Probe packet loss',markers:marks,gap:100,min:0,max:100}):''}`)}
 ${section('Associated incidents',incidentsList(ctx,related))}
 ${section('Connection history',showEvents(ctx,ctx.store.eventList(times.from,times.to,100,mac)))}
-${section('Observations',observationCards(observations(ctx.store,ctx.config,epoch(),mac)))}
+${section('Observations',observationCards(ctx,observations(ctx.store,ctx.config,epoch(),mac)))}
 </div>`);
 }
 export function history(ctx,params) {
@@ -500,7 +530,7 @@ ${section('Incident timeline',`<form class="filters" method="get">
 <label>Measurement<select name="metric">${Object.entries(metrics[chartKind]).map(([k,[name]])=>option(k,name,chartKey)).join('')}</select></label>
 <label>Target<select name="subject">${option('','All targets',chartSubject)}${subjects.map(s=>option(s,ctx.store.devices().get(s)?.name||s,chartSubject)).join('')}</select></label>
 <button>Apply</button></form><h3>${h(caption)}</h3>${main}`,'span-two')}
-${section('Possible contributing factors',a.factors.length?observationCards(a.factors):empty('The available evidence is insufficient to identify a contributing factor.'),'span-two')}
+${section('Possible contributing factors',a.factors.length?observationCards(ctx,a.factors):empty('The available evidence is insufficient to identify a contributing factor.'),'span-two')}
 ${section('Comparison with baseline',`<p class="muted">Baseline ${h(stamp(a.baselineStart,ctx.config.zone))} to ${h(stamp(a.baselineEnd,ctx.config.zone))}. Other reported incident periods are excluded.</p>
 ${tables.length?table(['Measurement','Before','Baseline','During','After','Samples during / baseline'],tables):empty('Collect more measurements around the incident to build a comparison.')}`,'span-two')}
 ${section('Relevant system and wireless events',showEvents(ctx,a.events.slice(0,150)))}

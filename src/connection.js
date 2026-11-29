@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { routerSettings, probeSettings } from './config.js';
+import { dnsSettings, routerSettings, probeSettings } from './config.js';
 import { InputError } from './auth.js';
 
 const generation = /^[0-9a-f-]{36}$/;
@@ -101,6 +101,7 @@ export class ConnectionSettings {
     const paths=saved.credentialsId?this.files(saved.credentialsId):{};
     this.config.router=routerSettings({...this.config.router,...saved.router,...paths});
     this.config.probes=probeSettings(saved.probes);
+    if (saved.dnsServer!==undefined) this.config.dnsServer=dnsSettings(saved.dnsServer);
   }
   save(params) {
     const previous=this.read();
@@ -109,11 +110,12 @@ export class ConnectionSettings {
     const keyText=trim(params,'routerKey');
     const hostText=trim(params,'hostKey');
     if (!host && (old.host || keyText || hostText)) throw new InputError('Enter the router host.');
-    let router;
+    let router,dnsServer;
     try {
       router=routerSettings({...old,host,port:trim(params,'port') || 22,
         user:trim(params,'routerUser') || 'admin',name:trim(params,'routerName') || 'Main router',
         useSshConfig:old.useSshConfig && !keyText && !hostText});
+      dnsServer=dnsSettings(params.has('dnsServer')?trim(params,'dnsServer'):this.config.dnsServer);
     } catch(error) { throw new InputError(error.message); }
     const probes=mergeProbes(params);
     const changed=router.host!==old.host || router.port!==old.port;
@@ -140,7 +142,7 @@ export class ConnectionSettings {
       }
       const {host,port,name,user,useSshConfig}=router;
       this.db.prepare('INSERT OR REPLACE INTO connection_settings VALUES(1,?)')
-        .run(JSON.stringify({router:{host,port,name,user,useSshConfig},probes,credentialsId}));
+        .run(JSON.stringify({router:{host,port,name,user,useSshConfig},probes,credentialsId,dnsServer}));
     } catch(error) {
       if (created) {
         try { rmSync(created.dir,{recursive:true,force:true}); }
@@ -154,6 +156,7 @@ export class ConnectionSettings {
     }
     this.config.router=router;
     this.config.probes=probes;
+    this.config.dnsServer=dnsServer;
     if (created && previous?.credentialsId) {
       try { rmSync(this.files(previous.credentialsId).dir,{recursive:true,force:true}); }
       catch { console.warn('An older managed credentials directory could not be removed.'); }

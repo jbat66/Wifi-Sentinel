@@ -7,6 +7,7 @@ import { Store } from '../src/store.js';
 import { settings } from '../src/config.js';
 import { RouterDecoder,radioFields,stationFields,remoteScript } from '../src/router.js';
 import { parsePing, pingResult } from '../src/probes.js';
+import { parseLookup } from '../src/dns.js';
 import { readTime,timeField } from '../src/time.js';
 import { start } from '../src/main.js';
 import { epoch } from '../src/metrics.js';
@@ -186,6 +187,11 @@ test('reads ICMP loss and distinguishes missing measurements',()=>{
   assert.equal(unreachable.values.loss,100);
   assert.equal(unreachable.detail,'Destination unreachable');
 });
+test('reads PTR answers without mistaking the DNS server name for the client',()=>{
+  assert.equal(parseLookup('Server:  gateway.lan\nAddress:  192.168.1.1\n\n42.1.168.192.in-addr.arpa\tname = Printer.home.arpa.\n'),'printer.home.arpa');
+  assert.equal(parseLookup('Server:  gateway.lan\nAddress:  192.168.1.1\n\nName:    printer.lan\nAddress:  192.168.1.42\n'),'printer.lan');
+  assert.equal(parseLookup('Server:  gateway.lan\n** server can\'t find 42.1.168.192.in-addr.arpa: NXDOMAIN\n'),'');
+});
 test('offset-preserving times handle both occurrences of a daylight saving fold',()=>{
   const earlier=readTime('2026-11-01T01:30:00-06:00');
   const later=readTime('2026-11-01T01:30:00-07:00');
@@ -229,9 +235,11 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     assert.equal((await req('/')).headers.get('location'),'/setup');
     assert.equal((await req('/healthz')).status,200);
     await register(client);
+    app.ctx.store.record([],[{id:'fixture-timestamp',ts:epoch()-1,type:'driver-disconnect',detail:'Test driver event'}]);
     const home=await logIn(client);
     assert.match(home,/Report Network Problem/);
     assert.match(home,/Example incident/);
+    assert.match(home,/<time class="observation-time" datetime="[^"]+Z">/);
     assert.equal((await submit('/incidents/report',{},'wrong')).status,400);
     const created=await submit('/incidents/report',{});
     assert.equal(created.status,303);
@@ -246,9 +254,25 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     assert.equal((await submit(path+'/resolve',{})).status,303);
     assert.ok(app.ctx.store.incident(id).end);
     assert.equal((await (await req(path+'/export')).json()).incident.id,id);
-    const roster=await (await req('/clients')).text();
+    const [printer,camera]=['02:00:00:00:00:11','02:00:00:00:00:12'].map(mac=>
+      app.ctx.store.latestDevices().find(row=>row.subject===mac));
+    app.ctx.store.record([printer,camera].map((row,index)=>({ ...row,ts:epoch(),meta:{...row.meta,vendor:index?'Zebra':'Acme'} })));
+    app.ctx.store.saveDns('',[
+      {mac:printer.subject,address:printer.meta.ip,hostname:'zebra-printer.lan'},
+      {mac:camera.subject,address:camera.meta.ip,hostname:'alpha-camera.lan'},
+    ]);
+    const roster=await (await req('/clients?sort=hostname&dir=asc')).text();
+    assert.match(roster,/aria-sort="ascending"[^>]*><a[^>]+sort=hostname&amp;dir=desc[^>]*>Hostname/);
+    const namesIn=(html)=>html.slice(html.indexOf('<tbody>'));
+    assert.ok(namesIn(roster).indexOf('alpha-camera.lan')<namesIn(roster).indexOf('zebra-printer.lan'));
+    const reversed=await client.page('/clients?sort=hostname&dir=desc');
+    assert.match(reversed,/aria-sort="descending"/);
+    assert.ok(namesIn(reversed).indexOf('zebra-printer.lan')<namesIn(reversed).indexOf('alpha-camera.lan'));
+    assert.match(await client.page('/clients?sort=manufacturer&dir=asc&q=printer'),/q=printer[^"\s]*&amp;dir=desc/);
     const device=roster.match(/href="(\/clients\/[^"]+)">Workshop printer/)[1];
     assert.equal((await req(device)).status,200);
+    assert.match(await client.page(device),/<dt>Hostname<\/dt><dd>zebra-printer.lan<\/dd>/);
+    assert.match(await client.page(device),/<dt>Manufacturer<\/dt><dd>Acme<\/dd>/);
     assert.equal((await submit(device,{name:'Printer QA'})).status,303);
     assert.match(await (await req(device)).text(),/Printer QA/);
     assert.match(await (await req('/history')).text(),/Channel busy/);
@@ -289,7 +313,7 @@ test('clean live setup, settings and probes persist, logout invalidates the sess
     assert.match(await client.page('/settings'),/data-settings-dialog/);
     assert.equal((await client.submit('/settings',{host:'router.local',routerKey:'not a key'})).status,400);
     const key=testKey();
-    const fields={host:'router.local',port:'2222',routerName:'Living Room',routerUser:'admin',routerKey:key.private,hostKey:key.public,
+    const fields={host:'router.local',port:'2222',routerName:'Living Room',routerUser:'admin',routerKey:key.private,hostKey:key.public,dnsServer:'192.168.1.1',
       probe_0_label:'Gateway',probe_0_host:'192.168.1.1',probe_0_group:'wired',probe_0_method:'icmp'};
     assert.equal((await client.submit('/settings',fields,undefined,{Origin:'https://elsewhere.invalid'})).status,400);
     assert.equal((await client.submit('/settings',fields)).headers.get('location'),'/settings?saved=yes');
@@ -308,6 +332,7 @@ test('clean live setup, settings and probes persist, logout invalidates the sess
     assert.match(await client.page('/settings'),/Gateway/);
     assert.equal(app.ctx.config.probes[0].enabled,false);
     assert.equal(app.ctx.config.router.port,2222);
+    assert.equal(app.ctx.config.dnsServer,'192.168.1.1');
     app.ctx.config.probes[0].enabled=true;
     app.ctx.store.record([{ts:epoch(),kind:'probe',subject:'Gateway',values:{},
       meta:{host:'192.168.1.1',method:'icmp',group:'wired',detail:'Container could not open an ICMP socket (permission denied)'}}]);

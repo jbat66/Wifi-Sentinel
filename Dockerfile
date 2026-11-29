@@ -2,7 +2,7 @@ FROM node:24-bookworm-slim
 
 # Use the unprivileged ICMP socket granted by ping_group_range at runtime.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends openssh-client iputils-ping ca-certificates libcap2-bin \
+    && apt-get install -y --no-install-recommends openssh-client iputils-ping ca-certificates libcap2-bin bind9-dnsutils \
     && ping_bin="$(command -v ping)" \
     && if [ -n "$(getcap "$ping_bin")" ]; then setcap -r "$ping_bin"; fi \
     && chmod u-s "$ping_bin" \

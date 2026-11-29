@@ -1,4 +1,5 @@
 import { epoch } from './metrics.js';
+import { dnsIdentity } from './dns.js';
 
 const identity = row => `${row.kind}|${row.subject}|${row.ap}|${row.band}`;
 export const rules=[
@@ -17,12 +18,14 @@ const reading=(row,key)=>key==='throughput'
   ? Number.isFinite(row.values.txMbps)&&Number.isFinite(row.values.rxMbps)?row.values.txMbps+row.values.rxMbps:undefined
   : row.values[key];
 const print=value=>Number.isFinite(value)?Number(value.toFixed(2)).toString():'—';
-const label=(row,names)=> names.get(row.subject)?.name || row.meta.name || row.meta.apName || row.subject;
+const label=(row,names,dns)=> names.get(row.subject)?.name
+  || dns.get(dnsIdentity(row.subject,row.meta.ip?.trim()))?.hostname || row.meta.name || row.meta.apName || row.subject;
 
 export function observations(store,config,now=epoch(),subject='') {
   const rows=store.raw(now-900,now,undefined,subject,15000);
   const grouped=new Map();
   const names=store.devices();
+  const dns=store.dnsNames(config.dnsServer);
   for (const row of rows) {
     const key=identity(row);
     grouped.set(key,[...(grouped.get(key) ?? []),row].slice(-32));
@@ -44,11 +47,11 @@ export function observations(store,config,now=epoch(),subject='') {
       const limit=config.thresholds[setting];
       if (!values.every(value=>direction==='low'?value<=limit:value>=limit)) continue;
       observations.push({title,level:'Observed threshold',confidence:'Measured',
-        evidence:`${label(last,names)}${last.band?' · '+last.band:''} · ${min} samples from ${print(Math.min(...values))} to ${print(Math.max(...values))} (threshold ${print(limit)}).`,action,
-        subject:last.subject,kind,key});
+        evidence:`${label(last,names,dns)}${last.band?' · '+last.band:''} · ${min} samples from ${print(Math.min(...values))} to ${print(Math.max(...values))} (threshold ${print(limit)}).`,action,
+        subject:last.subject,kind,key,ts:lastReadings.at(-1).ts});
       if (kind==='client' && key==='retry') {
-        const clients=affected.get(last.band) ?? new Set();
-        clients.add(last.subject);
+        const clients=affected.get(last.band) ?? new Map();
+        clients.set(last.subject,Math.max(clients.get(last.subject) ?? 0,lastReadings.at(-1).ts));
         affected.set(last.band,clients);
       }
     }
@@ -56,18 +59,19 @@ export function observations(store,config,now=epoch(),subject='') {
       && records.slice(-min).every(row=>row.values.success===0)) {
       observations.push({title:'Repeated probe failures',level:'Observed threshold',confidence:'Measured',
         evidence:`${last.subject} · ${min} consecutive ${last.meta.method?.toUpperCase()} probe failures.`,
-        action:'Compare a wired target and verify whether the device accepts this probe method.',subject:last.subject,kind:'probe'});
+        action:'Compare a wired target and verify whether the device accepts this probe method.',subject:last.subject,kind:'probe',ts:last.ts});
     }
   }
   for (const [band,clients] of affected) if (clients.size>=2) observations.unshift({
     title:'Several clients show elevated retries',level:'Possible contributing factor',confidence:'Moderate',
+    ts:Math.max(...clients.values()),
     evidence:`${clients.size} clients on ${band} crossed the retry threshold during the recent window.`,
     action:'Compare channel busy and overlapping activity against the same client RSSI trends.',
   });
   const events=store.eventList(now-900,now,500,subject);
   const movement=Map.groupBy(events.filter(event=>event.type==='roam'),e=>e.subject);
   for (const [mac,list] of movement) if (list.length>=config.thresholds.roam) observations.push({
-    title:'Frequent AP changes',level:'Observed event',confidence:'Measured',subject:mac,kind:'client',
+    title:'Frequent AP changes',level:'Observed event',confidence:'Measured',subject:mac,kind:'client',ts:list[0].ts,
     evidence:`${names.get(mac)?.name || mac} moved between access points ${list.length} times in 15 minutes.`,
     action:'Check signal at both access points and look for backhaul or coverage changes at the same times.',
   });
@@ -78,7 +82,7 @@ export function observations(store,config,now=epoch(),subject='') {
   ]) {
     const relevant=events.filter(event=>types.includes(event.type));
     if (relevant.length) observations.push({title,level:'Observed event',confidence:'Measured',
-      evidence:`${relevant.length} event${relevant.length===1?'':'s'} in 15 minutes. ${relevant[0].detail}`,action});
+      evidence:`${relevant.length} event${relevant.length===1?'':'s'} in 15 minutes. ${relevant[0].detail}`,action,ts:relevant[0].ts});
   }
   return observations.slice(0,24);
 }

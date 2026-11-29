@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { defined, epoch, parseJson } from './metrics.js';
+import { dnsIdentity } from './dns.js';
 
 const seconds = [60, 300, 3600];
 const unpack = row => ({
@@ -53,6 +54,10 @@ export class Store {
       CREATE TABLE IF NOT EXISTS devices(
         mac TEXT PRIMARY KEY, name TEXT, type TEXT, location TEXT, priority TEXT, notes TEXT
       );
+      CREATE TABLE IF NOT EXISTS client_dns(
+        mac TEXT, address TEXT, resolver TEXT NOT NULL, hostname TEXT NOT NULL, checked INTEGER NOT NULL,
+        PRIMARY KEY(mac,address)
+      ) WITHOUT ROWID;
       PRAGMA foreign_keys=ON;
     `);
     this.insert = this.db.prepare(`INSERT OR REPLACE INTO samples VALUES(?,?,?,?,?,?,?)`);
@@ -109,6 +114,14 @@ export class Store {
       WHERE c.kind='client' AND NOT EXISTS (SELECT 1 FROM current_samples n
         WHERE n.kind='client' AND n.subject=c.subject AND (n.ts>c.ts OR
           (n.ts=c.ts AND (n.ap>c.ap OR (n.ap=c.ap AND n.band>c.band))))) ORDER BY c.subject`).all().map(unpack);
+  }
+  dnsNames(resolver) {
+    return new Map(this.db.prepare('SELECT * FROM client_dns WHERE resolver=?').all(resolver)
+      .map(row=>[dnsIdentity(row.mac,row.address),row]));
+  }
+  saveDns(resolver,results,ts=epoch()) {
+    const write=this.db.prepare('INSERT OR REPLACE INTO client_dns VALUES(?,?,?,?,?)');
+    this.atomic(()=>{for (const row of results) write.run(row.mac,row.address,resolver,row.hostname,ts);});
   }
   eventList(from, to, limit = 200, subject = '') {
     return this.db.prepare(`${eventQuery} WHERE ts BETWEEN ? AND ? ${subject ? 'AND subject=?' : ''}
@@ -258,6 +271,7 @@ export class Store {
     const bounds = new Map(this.db.prepare('SELECT * FROM progress').all().map(row => [row.resolution,row.until]));
     const retention = config.retention;
     this.atomic(() => {
+      this.db.prepare('DELETE FROM client_dns WHERE checked<?').run(now-30*86400);
       this.db.prepare(`DELETE FROM samples WHERE (ts,kind,subject,ap,band) IN
         (SELECT ts,kind,subject,ap,band FROM samples s WHERE s.ts<?
           AND NOT EXISTS(SELECT 1 FROM protection p WHERE s.ts>=p.start AND (p.end IS NULL OR s.ts<=p.end))
