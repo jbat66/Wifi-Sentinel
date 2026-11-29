@@ -342,6 +342,36 @@ test('clean live setup, settings and probes persist, logout invalidates the sess
     assert.match(probeList,/Sensor check/);
     assert.match(probeList,/Gateway/);
     assert.match(probeList,/Disabled/);
+    const history='/history?kind=probe&subject=Sensor+check&metric=loss&range=6h';
+    const edit='/probes/edit?subject=Sensor+check&metric=loss&range=6h';
+    assert.match(probeList,/href="\/history\?kind=probe&amp;subject=Sensor\+check&amp;metric=latency"/);
+    assert.match(await client.page(history),/href="\/probes\/edit\?subject=Sensor\+check&amp;metric=loss&amp;range=6h">Edit probe<\/a>/);
+    assert.doesNotMatch(await client.page('/history?kind=probe'),/>Edit probe<\/a>/);
+    const editForm=await client.page(edit);
+    assert.match(editForm,/name="probe_0_label" value="Sensor check"/);
+    assert.match(editForm,/name="probe_0_mac" value="02:00:00:00:00:31" maxlength/);
+    const ts=epoch();
+    app.ctx.store.record([{ts:ts-300,kind:'probe',subject:'Sensor check',values:{latency:12,loss:0}},
+      {ts:ts-300,kind:'probe',subject:'Archived check',values:{latency:18}}]);
+    app.ctx.store.rollups(ts);
+    assert.ok(app.ctx.store.db.prepare("SELECT 1 FROM rollup WHERE subject='Sensor check'").get());
+    const editFields={...probe,probe_0_label:'Workshop / temperature',probe_0_host:'192.168.1.32',
+      probe_0_method:'http',probe_0_port:'8081',probe_0_path:'/status?brief=1',probe_0_group:'wired',probe_0_mac:clientMac};
+    assert.equal((await client.submit(edit,editFields,'invalid')).status,400);
+    assert.match(await (await client.submit(edit,{...editFields,probe_0_label:'Gateway'})).text(),/already exists/);
+    assert.match(await (await client.submit(edit,{...editFields,probe_0_label:'Archived check'})).text(),/already has probe history/);
+    assert.match(await (await client.submit(edit,{...editFields,probe_0_host:'8.8.8.8'})).text(),/private IPv4/);
+    const edited=await client.submit(edit,editFields);
+    const newHistory=edited.headers.get('location');
+    assert.equal(newHistory,'/history?kind=probe&subject=Workshop+%2F+temperature&metric=loss&range=6h&saved=yes');
+    const savedPage=await client.page(newHistory);
+    assert.match(savedPage,/Probe saved\./);
+    assert.match(savedPage,/data-tip="Workshop \/ temperature/);
+    for (const table of ['samples','current_samples','rollup']) {
+      const stored=app.ctx.store.db.prepare(`SELECT DISTINCT subject FROM ${table} WHERE kind='probe' ORDER BY subject`).all();
+      assert.deepEqual(stored.map(row=>row.subject),['Archived check','Workshop / temperature']);
+    }
+    assert.equal((await client.req(edit)).status,404);
     assert.notEqual(app.ctx.auth.admin().password_hash,uiPassword);
     assert.equal((await client.submit('/logout',{})).headers.get('location'),'/login');
     assert.equal((await client.req('/')).headers.get('location'),'/login');
@@ -354,8 +384,10 @@ test('clean live setup, settings and probes persist, logout invalidates the sess
     assert.equal(app.ctx.config.probes[0].enabled,false);
     assert.equal(app.ctx.config.router.port,2222);
     assert.equal(app.ctx.config.dnsServer,'192.168.1.1');
-    assert.match(await client.page('/probes'),/Sensor check/);
+    assert.match(await client.page('/probes'),/Workshop \/ temperature/);
     assert.equal(app.ctx.config.probes.length,2);
+    assert.deepEqual(app.ctx.config.probes[1],{label:'Workshop / temperature',host:'192.168.1.32',
+      method:'http',port:8081,path:'/status?brief=1',group:'wired',mac:clientMac,enabled:false});
     app.ctx.config.probes[0].enabled=true;
     app.ctx.store.record([{ts:epoch(),kind:'probe',subject:'Gateway',values:{},
       meta:{host:'192.168.1.1',method:'icmp',group:'wired',detail:'Container could not open an ICMP socket (permission denied)'}}]);

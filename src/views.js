@@ -32,6 +32,10 @@ const link=(href,caption,style='')=>`<a${style?` class="${style}"`:''} href="${h
 const empty=(message='Waiting for data.')=>`<p class="empty">${h(message)}</p>`;
 const top=(title,description,action='')=>`<header class="page-head"><div><h1>${h(title)}</h1><p>${h(description)}</p></div>${action}</header>`;
 const query=(path,params)=>`${path}?${new URLSearchParams(Object.entries(params).filter(([,value])=>value!=='' && value!==undefined && value!==null))}`;
+const probeHistoryFilters=params=>Object.fromEntries(['metric','range','from','to','ap','band'].map(key=>[key,params.get(key)]));
+const probeEditUrl=(subject,params)=>query('/probes/edit',{subject,...probeHistoryFilters(params)});
+export const probeHistoryUrl=(subject,params,saved)=>query('/history',
+  {kind:'probe',subject,...probeHistoryFilters(params),saved:saved?'yes':undefined});
 const detailUrl=mac=>`/clients/${encodeURIComponent(mac)}`;
 const incidentUrl=id=>`/incidents/${id}`;
 const tierInfo = 'Older data uses stored averages. Missing measurements appear as gaps.';
@@ -94,19 +98,20 @@ function probeDraft(fields,index) {
     key,key==='enabled'?fields.get(`probe_${index}_${key}`)==='1':fields.get(`probe_${index}_${key}`),
   ]));
 }
-function probeFields(index,probe={},result,linkedClient=false) {
+function probeFields(index,probe={},result,mode='settings') {
   const name=key=>`probe_${index}_${key}`;
   const input=(key,label,attrs='')=>`<label>${label}<input name="${name(key)}" value="${h(probe[key])}" ${attrs}></label>`;
+  const required=mode==='settings'?'':' required';
   return `<fieldset class="probe-row"><legend>${h(probe.label || 'Probe')}</legend>
 ${result?`<p class="probe-result">${pill(result.status,result.tone)} <span>${h(result.detail)}</span></p>`:''}
-<div class="settings-fields">${input('label','Label',`maxlength="60"${linkedClient?' required':''}`)}${input('host','IP address',`placeholder="192.168.1.10" maxlength="15"${linkedClient?' required':''}`)}
+<div class="settings-fields">${input('label','Label',`maxlength="60"${required}`)}${input('host','IP address',`placeholder="192.168.1.10" maxlength="15"${required}`)}
 <label>Method<select name="${name('method')}">${['icmp','tcp','http','https','rtsp'].map(m=>option(m,m.toUpperCase(),probe.method ?? 'icmp')).join('')}</select></label>
 <label>Connection<select name="${name('group')}">${['other','wired','wireless'].map(g=>option(g,g[0].toUpperCase()+g.slice(1),probe.group ?? 'other')).join('')}</select></label>
 ${input('port','Port','type="number" min="1" max="65535" placeholder="Default for method"')}
 ${input('path','HTTP or RTSP path','maxlength="300" placeholder="/"')}
-${linkedClient?input('mac','Linked device MAC','readonly'):input('mac','Device MAC (optional)','maxlength="17"')}</div>
+${mode==='client'?input('mac','Linked device MAC','readonly'):input('mac','Device MAC (optional)','maxlength="17"')}</div>
 <div class="probe-actions">${checkbox(name('enabled'),'1','Enabled',probe.enabled!==false)}
-${linkedClient?'':'<button type="button" data-remove-probe>Remove probe</button>'}</div></fieldset>`;
+${mode==='settings'?'<button type="button" data-remove-probe>Remove probe</button>':''}</div></fieldset>`;
 }
 export function settingsPage(ctx,error='',saved=false,fields) {
   const router=ctx.config.router;
@@ -317,7 +322,7 @@ function probeResults(ctx,now=epoch()) {
 function activeProbes(ctx,results) {
   if (!results.length) return empty('No probes configured.');
   return table(['Probe','Result','Last checked','Latency','Loss'],results.map(({target,row,status,tone,detail})=>[
-    `${row?link(query('/history',{kind:'probe',subject:target.label,metric:row.values.latency!==undefined?'latency':target.method==='icmp'?'loss':'success'}),target.label):h(target.label)}<span class="cell-sub">${h([target.host,target.method?.toUpperCase(),target.group].filter(Boolean).join(' · '))}</span>`,
+    `${link(query('/history',{kind:'probe',subject:target.label,metric:!row || row.values.latency!==undefined?'latency':target.method==='icmp'?'loss':'success'}),target.label)}<span class="cell-sub">${h([target.host,target.method?.toUpperCase(),target.group].filter(Boolean).join(' · '))}</span>`,
     `${pill(status,tone)}<span class="cell-sub">${h(detail)}</span>`,h(row?stamp(row.ts,ctx.config.zone):'—'),
     h(fmt(row?.values.latency,'ms')),h(fmt(row?.values.loss,'%')),
   ]));
@@ -328,6 +333,14 @@ export function probes(ctx,params) {
     link('/settings#optional-probes','Manage probes','button'))}
 ${params.get('saved')==='yes'?'<p class="notice" role="status">Probe added.</p>':''}
 ${section('All probes',activeProbes(ctx,rows))}`);
+}
+export function editProbePage(ctx,target,params,error='',fields) {
+  const draft=fields?probeDraft(fields,0):target;
+  return layout(ctx,'Edit probe','probes',`${top('Edit probe',target.label,
+    link(probeHistoryUrl(target.label,params),'Back to history','button'))}
+${section('Probe settings',`${error?`<p class="form-message" role="alert">${h(error)}</p>`:''}
+<form method="post" action="${h(probeEditUrl(target.label,params))}" class="stack">${token(ctx)}
+${probeFields(0,draft,undefined,'edit')}<button class="primary">Save probe</button></form>`)}`);
 }
 export function dashboard(ctx) {
   const now=epoch(), start=now-3600;
@@ -404,7 +417,7 @@ export function clientProbePage(ctx,mac,error='',fields) {
   return layout(ctx,'Add client probe','probes',`${top('Add client probe',name,link(back,'Back to client','button'))}
 ${section('Probe settings',`${error?`<p class="form-message" role="alert">${h(error)}</p>`:''}
 ${!draft.host?'<p class="muted">Enter the client’s private IPv4 address to add a probe.</p>':''}
-<form method="post" action="${back}/probe" class="stack">${token(ctx)}${probeFields(0,{...draft,mac},undefined,true)}
+<form method="post" action="${back}/probe" class="stack">${token(ctx)}${probeFields(0,{...draft,mac},undefined,'client')}
 <button class="primary">Save probe</button></form>`)}`);
 }
 const clientSort={
@@ -505,11 +518,22 @@ export function history(ctx,params) {
   const band=(params.get('band') ?? '').slice(0,30);
   const [title,unit]=metrics[kind][key];
   const names=apNames(ctx.store),devices=ctx.store.devices();
-  const subjects=[...new Set(ctx.store.subjects(kind,times.from,times.to).map(row=>row.subject))].sort();
+  const subjectChoices=new Set(ctx.store.subjects(kind,times.from,times.to).map(row=>row.subject));
+  let edit='';
+  if (kind==='probe') {
+    for (const probe of ctx.config.probes) subjectChoices.add(probe.label);
+    if (target) subjectChoices.add(target);
+    if (ctx.config.probes.some(probe=>probe.label===target)) {
+      edit=link(probeEditUrl(target,params),'Edit probe','button');
+    }
+  }
+  const subjects=[...subjectChoices].sort();
   const useTarget=target || (kind==='client' || kind==='interface' ? subjects[0] ?? '' : '');
   const rows=eventsRequested?[]:getSeries(ctx,kind,key,times.from,times.to,{subject:useTarget,ap,band});
   const markers=ctx.store.incidents(times.from,times.to);
-  return layout(ctx,'History','history',`${top('Network history','Trace a metric across time and open incident markers on the chart.',report(ctx))}
+  const actions=edit?`<div class="action-row">${edit}${report(ctx)}</div>`:report(ctx);
+  return layout(ctx,'History','history',`${top('Network history','Trace a metric across time and open incident markers on the chart.',actions)}
+${edit && params.get('saved')==='yes'?'<p class="notice" role="status">Probe saved.</p>':''}
 ${section(eventsRequested?'Connection and system events':title,`<form class="filters" action="/history" method="get">
   ${rangeInputs(ctx,times)}
   <label>Source<select name="kind" data-kind>${[...Object.keys(metrics),'events'].map(k=>option(k,k[0].toUpperCase()+k.slice(1),eventsRequested?'events':kind)).join('')}</select></label>

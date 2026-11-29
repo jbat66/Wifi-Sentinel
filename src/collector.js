@@ -69,16 +69,20 @@ export class Collector {
     if (!targets.length) return;
     const signal=this.controller.signal;
     let unavailable=0;
+    let measured=0;
     for (let i=0;i<targets.length && !signal.aborted;i+=6) {
-      const chunk=await Promise.all(targets.slice(i,i+6).map(async target=>{
+      const active=targets.slice(i,i+6).filter(target=>this.config.probes.includes(target));
+      const samples=await Promise.all(active.map(async target=>{
         const {values,detail}=await probe(target,signal);
         return {ts:epoch(),kind:'probe',subject:target.label,values,
           meta:{group:target.group,method:target.method,mac:target.mac,detail,host:target.host,port:target.port,path:target.path}};
       }));
-      if (!signal.aborted) this.store.record(chunk);
+      const chunk=samples.filter((row,index)=>this.config.probes.includes(active[index]));
+      if (!signal.aborted && chunk.length) this.store.record(chunk);
+      measured+=chunk.length;
       unavailable+=chunk.filter(row=>row.values.success===undefined).length;
     }
-    if (!signal.aborted) this.status('probe',ts,unavailable?`${unavailable} of ${targets.length} probes could not produce a measurement. See Active probes.`:'');
+    if (!signal.aborted && measured) this.status('probe',ts,unavailable?`${unavailable} of ${measured} probes could not produce a measurement. See Active probes.`:'');
   }
   async runDns() {
     const ts=epoch();

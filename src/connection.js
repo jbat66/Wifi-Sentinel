@@ -86,6 +86,7 @@ export function routerReady(config) {
 }
 export class ConnectionSettings {
   constructor(store,config) {
+    this.store=store;
     this.db=store.db;
     this.config=config;
     this.db.exec(`CREATE TABLE IF NOT EXISTS connection_settings(
@@ -123,6 +124,24 @@ export class ConnectionSettings {
     const probes=validProbes([...this.config.probes,target]);
     this.write(this.config.router,probes,this.read()?.credentialsId,this.config.dnsServer);
     this.config.probes=probes;
+  }
+  editProbe(label,params) {
+    const probes=[...this.config.probes];
+    const index=probes.findIndex(probe=>probe.label===label);
+    if (index<0) throw new InputError('This probe is no longer configured.');
+    const [replacement]=validProbes([probeFromForm(params,0)]);
+    if (replacement.label!==label && probes.some(probe=>probe.label===replacement.label)) {
+      throw new InputError('A probe with that label already exists. Choose a different label.');
+    }
+    probes[index]=replacement;
+    this.store.atomic(()=>{
+      if (replacement.label!==label && !this.store.renameProbeHistory(label,replacement.label)) {
+        throw new InputError('That label already has probe history. Choose a different label.');
+      }
+      this.write(this.config.router,probes,this.read()?.credentialsId,this.config.dnsServer);
+    });
+    this.config.probes=probes;
+    return replacement.label;
   }
   save(params) {
     const previous=this.read();

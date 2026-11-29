@@ -223,6 +223,23 @@ export function buildServer(application) {
           return send(res,view.settingsPage(ctx,error.message,false,fields),400);
         }
       }
+      if (path==='/probes/edit') {
+        const params=url.searchParams;
+        const target=ctx.config.probes.find(probe=>probe.label===params.get('subject'));
+        if (target) {
+          if (method==='GET') return send(res,view.editProbePage(ctx,target,params));
+          let fields;
+          try {
+            fields=await form(req,ctx);
+            const label=ctx.connection.editProbe(target.label,fields);
+            ctx.collector.refreshProbes();
+            return redirect(res,view.probeHistoryUrl(label,params,true));
+          } catch(error) {
+            if (!(error instanceof InputError)) throw error;
+            return send(res,view.editProbePage(ctx,target,params,error.message,fields),400);
+          }
+        }
+      }
       if (method==='GET') {
         const pages={'/':view.dashboard,'/clients':view.clients,'/probes':view.probes,'/history':view.history,'/incidents':view.incidents,'/storage':view.storage};
         if (Object.hasOwn(pages,path)) return send(res,pages[path](ctx,url.searchParams));

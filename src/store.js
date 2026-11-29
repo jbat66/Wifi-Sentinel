@@ -105,6 +105,16 @@ export class Store {
       ${subject ? 'AND subject=?' : ''} ORDER BY ts DESC`)
       .all(kind, since, ...(subject ? [subject] : [])).map(unpack);
   }
+  renameProbeHistory(oldLabel,newLabel) {
+    const tables=['samples','current_samples','rollup'];
+    if (tables.some(table=>this.db.prepare(`SELECT 1 FROM ${table} WHERE kind='probe' AND subject=? LIMIT 1`).get(newLabel))) {
+      return false;
+    }
+    for (const table of tables) {
+      this.db.prepare(`UPDATE ${table} SET subject=? WHERE kind='probe' AND subject=?`).run(newLabel,oldLabel);
+    }
+    return true;
+  }
   subjects(kind, from, to) {
     return this.db.prepare('SELECT DISTINCT subject,ap,band FROM current_samples WHERE kind=? AND ts>=? UNION SELECT DISTINCT subject,ap,band FROM rollup WHERE kind=? AND ts BETWEEN ? AND ?')
       .all(kind, from, kind, from, to);
