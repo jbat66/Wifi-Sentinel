@@ -67,7 +67,7 @@ jobs:
         run: |
           scratch=$(mktemp -d)
           container=sentinel-smoke-test
-          trap 'docker rm -f "$container" >/dev/null 2>&1 || true; rm -rf -- "$scratch"' EXIT
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true; sudo rm -rf -- "$scratch"' EXIT
           mkdir -p "$scratch/data" "$scratch/secrets"
           password=$(openssl rand -hex 24)
           printf '%s\n' "$password" > "$scratch/secrets/web_password"
