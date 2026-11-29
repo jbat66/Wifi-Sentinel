@@ -514,7 +514,14 @@ test('clean live setup, settings and probes persist, logout invalidates the sess
   const dir=await mkdtemp('local/settings-test-');
   const file=join(dir,'live.sqlite');
   const options={mode:'live',database:file,secretDir:join(dir,'wifi-sentinel-secrets')};
-  const run=async()=>{const config=settings(options);config.port=0;return start(config);};
+  const run=async()=>{
+    const config=settings(options);
+    config.port=0;
+    const app=await start(config);
+    // This test supplies its own telemetry and collection status after startup.
+    await app.ctx.collector.stop();
+    return app;
+  };
   let app=await run();
   try {
     let client=browser(app.server.address().port);
