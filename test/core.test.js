@@ -9,7 +9,7 @@ import { RouterDecoder,radioFields,stationFields,remoteScript } from '../src/rou
 import { parsePing, pingResult } from '../src/probes.js';
 import { checkFirewall, clientAddress, FirewallDecoder, parseArp, pfCommands, readFirewall } from '../src/pfsense.js';
 import { sshFailure } from '../src/router.js';
-import { macVendor } from '../src/mac-vendor.js';
+import { clientManufacturer } from '../src/mac-vendor.js';
 import { parseLookup } from '../src/dns.js';
 import { readTime,timeField } from '../src/time.js';
 import { start } from '../src/main.js';
@@ -196,13 +196,17 @@ test('reads PTR answers without mistaking the DNS server name for the client',()
   assert.equal(parseLookup('Server:  gateway.lan\n** server can\'t find 42.1.168.192.in-addr.arpa: NXDOMAIN\n'),'');
 });
 
-test('identifies locally bundled IEEE prefixes without assigning a vendor to private or multicast MACs',()=>{
-  assert.equal(macVendor('80:b9:89:c4:01:94'),'Apple, Inc.');
-  assert.equal(macVendor('C8:5C:E2:70:00:01'),'SYNERGY SYSTEMS AND SOLUTIONS');
-  assert.equal(macVendor('8C:1F:64:AF:A0:01'),'DATA ELECTRONIC DEVICES, INC');
-  assert.equal(macVendor('82:B9:89:C4:01:94'),'');
-  assert.equal(macVendor('81:B9:89:C4:01:94'),'');
-  assert.equal(macVendor('not a MAC'),'');
+test('identifies registered vendors and labels locally administered client MACs',()=>{
+  assert.equal(clientManufacturer('80:b9:89:c4:01:94'),'Apple, Inc.');
+  assert.equal(clientManufacturer('C8:5C:E2:70:00:01'),'SYNERGY SYSTEMS AND SOLUTIONS');
+  assert.equal(clientManufacturer('8C:1F:64:AF:A0:01'),'DATA ELECTRONIC DEVICES, INC');
+  assert.equal(clientManufacturer('82:B9:89:C4:01:94','ASUS label'),'Locally Created MAC');
+  for (const mac of ['2A:A0:8A:DB:1F:3C','9E:4F:4F:26:05:15','12:68:D8:F4:BE:32','16:1D:03:51:F4:B8','46:F3:49:48:D1:3C']) {
+    assert.equal(clientManufacturer(mac),'Locally Created MAC');
+  }
+  assert.equal(clientManufacturer('81:B9:89:C4:01:94'),'');
+  assert.equal(clientManufacturer('FF:FF:FF:FF:FF:FF'),'');
+  assert.equal(clientManufacturer('not a MAC'),'');
 });
 
 test('collects pfSense sections independently and decodes traffic, gateway history and ARP',async()=>{
@@ -428,15 +432,16 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
       {ts:epoch()-1,kind:'client',subject:'82:B9:89:C4:01:94',values:{},meta:{name:'Signal fixture missing'}},
     ]);
     const signals=await client.page('/clients?q=signal+fixture&sort=signal&dir=asc');
-    assert.match(signals,/Signal fixture weak[\s\S]*Apple, Inc\.[\s\S]*signal-weak">-79 dBm\s*<span class="signal-label">Weak/);
-    assert.match(signals,/Signal fixture fair[\s\S]*signal-fair">-71 dBm\s*<span class="signal-label">Fair/);
-    assert.match(signals,/Signal fixture good[\s\S]*ASUS inventory label[\s\S]*signal-good">-67 dBm\s*<span class="signal-label">Good/);
+    assert.match(signals,/Signal fixture weak[\s\S]*Apple, Inc\.[\s\S]*signal-weak">-79 dBm<span class="signal-label">, Weak/);
+    assert.match(signals,/Signal fixture fair[\s\S]*signal-fair">-71 dBm<span class="signal-label">, Fair/);
+    assert.match(signals,/Signal fixture good[\s\S]*ASUS inventory label[\s\S]*signal-good">-67 dBm<span class="signal-label">, Good/);
+    assert.match(signals,/Signal fixture missing[\s\S]*Locally Created MAC/);
     assert.equal([...namesIn(signals).matchAll(/class="signal-reading /g)].length,3);
     assert.match(await client.page('/clients/80%3AB9%3A89%3AC4%3A01%3A94'),/<dt>Manufacturer<\/dt><dd>Apple, Inc\.<\/dd>/);
     const device=roster.match(/href="(\/clients\/[^"]+)">Workshop printer/)[1];
     assert.equal((await req(device)).status,200);
     assert.match(await client.page(device),/<dt>Hostname<\/dt><dd>zebra-printer.lan<\/dd>/);
-    assert.match(await client.page(device),/<dt>Manufacturer<\/dt><dd>Acme<\/dd>/);
+    assert.match(await client.page(device),/<dt>Manufacturer<\/dt><dd>Locally Created MAC<\/dd>/);
     assert.equal((await submit(device,{name:'Printer QA'})).status,303);
     assert.match(await (await req(device)).text(),/Printer QA/);
     assert.match(await client.page(device),/\/probe">Add probe<\/a>/);

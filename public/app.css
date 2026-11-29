@@ -88,8 +88,8 @@ meter.meter::-moz-meter-bar{background:#188468}
 .feed-row div>span,.cell-sub{display:block;color:var(--muted);font-size:.86rem}
 .table-scroll{overflow-x:auto}
 .sort-link{color:inherit;font-weight:700}
-.signal-reading{display:inline-block;min-width:5.5rem;padding:.22rem .5rem;border-radius:6px;font-weight:700;white-space:nowrap}
-.signal-label{display:block;font-size:.78rem}
+.signal-reading{display:inline-block;padding:.22rem .5rem;border-radius:6px;font-weight:700;white-space:nowrap}
+.signal-label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%)}
 .signal-good{background:#e0f2e7;color:#075e49}
 .signal-fair{background:#fff1c6;color:#6f4b00}
 .signal-weak{background:#fce8e8;color:#8b2626}

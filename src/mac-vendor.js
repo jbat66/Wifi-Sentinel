@@ -10,14 +10,17 @@ for (const line of registry.split('\n')) {
   vendors.set(line.slice(0,tab),line.slice(tab+1));
 }
 
-export function macVendor(mac) {
+export function clientManufacturer(mac,reportedVendor) {
   if (!macPattern.test(mac)) return '';
+  const addressType=Number.parseInt(mac.slice(0,2),16)&3;
+  if (addressType===2) return 'Locally Created MAC';
+  const vendor=reportedVendor?.trim();
+  if (vendor) return vendor;
   const address=mac.replaceAll(':','').toUpperCase();
-  // Locally administered and multicast addresses do not reliably identify a manufacturer.
-  if (address==='000000000000' || (Number.parseInt(address.slice(0,2),16)&3)!==0) return '';
+  if (address==='000000000000' || addressType!==0) return '';
   for (const length of [9,7,6]) {
-    const vendor=vendors.get(address.slice(0,length));
-    if (vendor!==undefined) return vendor;
+    const registered=vendors.get(address.slice(0,length));
+    if (registered!==undefined) return registered;
   }
   return '';
 }
