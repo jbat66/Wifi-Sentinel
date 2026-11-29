@@ -14,7 +14,7 @@ function dhcpRow($mac, $ip, $hostname, $iface = '', $description = '', $start = 
     ];
 }
 
-function keaLeases() {
+function keaSocketLeases() {
     $socket = @stream_socket_client('unix:///var/run/kea/kea4-ctrl-socket', $errno, $reason, 2);
     if (!$socket) {
         return ['error' => 'The SSH user could not open the Kea IPv4 lease socket.'];
@@ -50,6 +50,76 @@ function keaLeases() {
         }
     }
     return ['rows' => $rows];
+}
+
+function keaFileLeases($base) {
+    // Replay lease-file cleanup snapshots in the same order as Kea.
+    $completed = $base . '.completed';
+    $paths = file_exists($completed) ? [$completed, $base] : [$base . '.2', $base . '.1', $base];
+    $rows = [];
+    foreach ($paths as $path) {
+        $file = @fopen($path, 'rb');
+        if (!$file) {
+            if (file_exists($path) || $path === $base || $path === $completed) {
+                return ['error' => 'The SSH user could not read the Kea lease file or its cleanup snapshot.'];
+            }
+            continue;
+        }
+        $stat = fstat($file);
+        if (!$stat || $stat['size'] > 8000000) {
+            fclose($file);
+            return ['error' => 'The Kea lease file exceeds the collection limit.'];
+        }
+        $header = fgetcsv($file, 0, ',', '"', '');
+        $columns = is_array($header) ? array_flip($header) : [];
+        if (!isset($columns['address'], $columns['hwaddr'], $columns['valid_lifetime'],
+            $columns['expire'], $columns['hostname'])) {
+            fclose($file);
+            return ['error' => 'The Kea IPv4 lease file does not have a recognizable CSV header.'];
+        }
+        $now = time();
+        while (($line = fgets($file)) !== false) {
+            if (!str_ends_with($line, "\n")) {
+                break; // The daemon can be appending this row during the read.
+            }
+            $values = str_getcsv(rtrim($line, "\r\n"), ',', '"', '');
+            $ip = $values[$columns['address']] ?? '';
+            if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                continue;
+            }
+            $lifetime = $values[$columns['valid_lifetime']] ?? '';
+            $end = $values[$columns['expire']] ?? '';
+            $state = $values[$columns['state'] ?? -1] ?? '0';
+            if (!ctype_digit($lifetime) || !ctype_digit($end) || !ctype_digit($state)) {
+                continue;
+            }
+            unset($rows[$ip]); // Zero-lifetime, expired and declined rows supersede the previous entry.
+            if ((int) $lifetime === 0 || (int) $end <= $now || (int) $state !== 0) {
+                continue;
+            }
+            $row = dhcpRow($values[$columns['hwaddr']] ?? '', $ip, $values[$columns['hostname']] ?? '', '', '',
+                max(0, (int) $end - (int) $lifetime), (int) $end);
+            if ($row) {
+                $rows[$ip] = $row;
+            }
+        }
+        fclose($file);
+    }
+    return ['rows' => array_values($rows)];
+}
+
+function keaLeases() {
+    $socket = keaSocketLeases();
+    if (isset($socket['rows'])) {
+        return $socket;
+    }
+    foreach (['/var/db/kea/dhcp4.leases', '/var/lib/kea/dhcp4.leases'] as $path) {
+        if (file_exists($path)) {
+            $leases = keaFileLeases($path);
+            return isset($leases['rows']) ? $leases : ['error' => $socket['error'] . ' ' . $leases['error']];
+        }
+    }
+    return ['error' => $socket['error'] . ' No readable Kea IPv4 lease file was found.'];
 }
 
 function iscLeases() {
