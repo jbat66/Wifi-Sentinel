@@ -43,7 +43,7 @@ export async function readFirewall(firewall,groups,signal,transport=ssh) {
   const selected=Object.entries(pfCommands).filter(([, [group]])=>groups.includes(group));
   const script=['export LC_ALL=C',...selected.map(([key,[,,command]])=>
     "printf '@PFS:" + key + "\\n'\n(\n" + command + "\n) 2>&1\nprintf '\\n@RC:%s\\n' \"$?\""),
-    'exit 0'].join('\n');
+    'exit 0',''].join('\n');
   const output=await transport(firewall,script,signal);
   const blocks=new Map(output.split(/^@PFS:/m).slice(1).map(block=>{
     const eol=block.indexOf('\n');
@@ -59,9 +59,32 @@ export async function readFirewall(firewall,groups,signal,transport=ssh) {
     else if (frame[2]!=='0') {
       if (key==='dpinger') issue='No gateway monitor process found.';
       else if (key==='gateway') issue='No readable gateway status returned.';
+      else if (key==='gatewayLog' && /permission denied|operation not permitted/i.test(value)) {
+        issue='The SSH user cannot read /var/log/gateways.log.';
+      } else if (key==='gatewayLog' && /no such file|cannot open.*not found/i.test(value)) {
+        issue='/var/log/gateways.log was not found on pfSense.';
+      }
       else issue=(command.startsWith('sudo -n ') ? 'The authorized sudo command failed' : 'The command failed')+' (exit '+frame[2]+').';
     }
     results.set(key,{value,issue});
+  }
+  return results;
+}
+
+export async function checkFirewall(firewall,signal,reader=readFirewall) {
+  const results=new Map();
+  const batches=[['fast','arp'],['detail'],['capture']];
+  for (const groups of batches) {
+    if (signal.aborted) throw new Error('The pfSense connection changed during the check.');
+    try {
+      for (const [key,result] of await reader(firewall,groups,signal)) results.set(key,result);
+    } catch(error) {
+      if (signal.aborted) throw new Error('The pfSense connection changed during the check.');
+      if (!results.size && /^SSH (host key verification failed|authentication was rejected|algorithms offered)/.test(error.message)) throw error;
+      for (const [key,[group]] of Object.entries(pfCommands)) {
+        if (groups.includes(group)) results.set(key,{value:'',issue:error.message});
+      }
+    }
   }
   return results;
 }

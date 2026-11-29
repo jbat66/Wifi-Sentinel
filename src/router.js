@@ -75,6 +75,25 @@ export function remoteScript(groups, bss) {
   return `${script.join('\n')}\nexit 0\n`;
 }
 
+export function sshFailure(stderr, code) {
+  if (/no matching host key type|no matching key exchange|no matching cipher/i.test(stderr)) {
+    return 'SSH algorithms offered by the server are incompatible with this client.';
+  }
+  if (/remote host identification has changed|host key verification failed|no .*host key is known/i.test(stderr)) {
+    return 'SSH host key verification failed';
+  }
+  if (/permission denied|too many authentication failures/i.test(stderr)) return 'SSH authentication was rejected';
+  if (/connection refused/i.test(stderr)) return 'The SSH port refused the connection.';
+  if (/connection timed out|operation timed out/i.test(stderr)) return 'The SSH connection timed out.';
+  if (/no route to host|network is unreachable/i.test(stderr)) return 'The SSH host is unreachable from the container.';
+  if (/connection reset|connection closed|broken pipe/i.test(stderr)) return 'The SSH connection closed before diagnostics finished.';
+  if (/exec request failed|shell request failed|administratively prohibited/i.test(stderr)) {
+    return 'The SSH server rejected the remote diagnostic shell.';
+  }
+  return code===255||code==null ? 'The SSH session ended before diagnostics finished.'
+    : 'The remote diagnostic shell exited with status '+code+'.';
+}
+
 export function ssh(router, script, signal) {
   const args = ['-T','-o','BatchMode=yes','-o','ConnectTimeout=6',
     '-o','StrictHostKeyChecking=yes','-o','ClearAllForwardings=yes','-o','ForwardAgent=no',
@@ -84,7 +103,8 @@ export function ssh(router, script, signal) {
     '-o','IdentitiesOnly=yes','-i',router.identity,'-p',String(router.port),'-l',router.user);
   args.push(router.host,'sh','-s');
   return new Promise((resolve,reject) => {
-    const child = spawn('ssh',args,{windowsHide:true,signal:AbortSignal.any([signal,AbortSignal.timeout(14000)])});
+    const timeout=AbortSignal.timeout(14000);
+    const child = spawn('ssh',args,{windowsHide:true,signal:AbortSignal.any([signal,timeout])});
     let output = '';
     let stderr = '';
     let oversized = false;
@@ -94,13 +114,11 @@ export function ssh(router, script, signal) {
     });
     child.stderr.setEncoding('utf8').on('data',chunk => { if (stderr.length<2000) stderr+=chunk; });
     child.stdin.on('error',() => {});
-    child.once('error',reject);
+    child.once('error',error=>reject(timeout.aborted?new Error('The SSH diagnostic batch timed out.'):error));
     child.once('close',code => {
       if (code === 0 && !oversized) resolve(output);
-      else if (oversized) reject(new Error('Router response exceeded the collection limit'));
-      else if (/host key/i.test(stderr)) reject(new Error('SSH host key verification failed'));
-      else if (/permission denied/i.test(stderr)) reject(new Error('SSH authentication was rejected'));
-      else reject(new Error('SSH connection or diagnostic command failed'));
+      else if (oversized) reject(new Error('SSH output exceeded the collection limit.'));
+      else reject(new Error(sshFailure(stderr,code)));
     });
     child.stdin.end(script);
   });

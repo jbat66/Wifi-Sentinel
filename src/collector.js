@@ -5,7 +5,7 @@ import { demoFrame, seedDemo } from './demo.js';
 import { firewallReady, routerReady } from './connection.js';
 import { lanAddress } from './config.js';
 import { dnsIdentity, lookup } from './dns.js';
-import { clientAddress, FirewallDecoder, pfCommands, pfIntervals, readFirewall } from './pfsense.js';
+import { checkFirewall, clientAddress, FirewallDecoder, pfCommands, pfIntervals, readFirewall } from './pfsense.js';
 
 const routerGroups=['radio','client','system','mesh','log'];
 const sources=[...routerGroups,'probe','dns'];
@@ -140,12 +140,13 @@ export class Collector {
         this.dnsBusy=true;
         this.track(this.runDns().finally(()=>{this.dnsBusy=false;}));
       }
-      if (this.config.mode==='live' && !this.firewallBusy && firewallReady(this.config)) {
+      if (this.config.mode==='live' && !this.firewallBusy && !this.firewallDiagnosticsBusy && firewallReady(this.config)) {
         const due=Object.keys(pfIntervals).filter(key=>this.firewallNext[key]<=now);
         if (due.length) {
           for (const key of due) this.firewallNext[key]=now+pfIntervals[key];
           this.firewallBusy=true;
-          this.track(this.runFirewall(due).finally(()=>{this.firewallBusy=false;}));
+          this.firewallPoll=this.runFirewall(due).finally(()=>{this.firewallBusy=false;});
+          this.track(this.firewallPoll);
         }
       }
       if (this.maintainAt<=now) {
@@ -194,8 +195,9 @@ export class Collector {
     this.firewallDiagnosticsBusy=true;
     const signal=this.firewallController.signal;
     try {
+      if (this.firewallBusy) await this.firewallPoll;
       const firewall=this.config.firewall;
-      const results=await readFirewall(firewall,['fast','arp','detail','capture'],signal);
+      const results=await checkFirewall(firewall,signal);
       const ts=epoch();
       const {failures}=new FirewallDecoder().decode(results,firewall,ts);
       if (capture && this.config.rawLimit) {

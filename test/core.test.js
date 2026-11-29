@@ -7,7 +7,8 @@ import { Store } from '../src/store.js';
 import { settings } from '../src/config.js';
 import { RouterDecoder,radioFields,stationFields,remoteScript } from '../src/router.js';
 import { parsePing, pingResult } from '../src/probes.js';
-import { clientAddress, FirewallDecoder, parseArp, pfCommands, readFirewall } from '../src/pfsense.js';
+import { checkFirewall, clientAddress, FirewallDecoder, parseArp, pfCommands, readFirewall } from '../src/pfsense.js';
+import { sshFailure } from '../src/router.js';
 import { parseLookup } from '../src/dns.js';
 import { readTime,timeField } from '../src/time.js';
 import { start } from '../src/main.js';
@@ -255,6 +256,26 @@ test('collects pfSense sections independently and decodes traffic, gateway histo
     store.saveFirewallArp(firewall.host,[...parseArp(arp),{mac,ip:'10.0.0.60',iface:'igc2'}],now);
     assert.equal(store.firewallArp(firewall.host,now).size,0);
   } finally {store.close();}
+});
+
+test('reports gateway log permissions and keeps working pfSense checks after a diagnostic session drops',async()=>{
+  const target={host:'10.0.0.1'};
+  const signal=new AbortController().signal;
+  const results=await checkFirewall(target,signal,async(firewall,groups,abort)=>{
+    if (groups.includes('capture')) throw new Error(sshFailure('Connection reset by peer',255));
+    return readFirewall(firewall,groups,abort,async()=>[
+      '@PFS:gatewayLog\ntail: /var/log/gateways.log: Permission denied\n@RC:1',
+      '@PFS:arp\n? (10.0.0.2) at ac:84:c6:b6:c5:59 on igc1\n@RC:0',
+      '@PFS:disk\n/dev/ada0 10G 1G 9G 10% /\n@RC:0',
+    ].join('\n'));
+  });
+  assert.equal(results.get('gatewayLog').issue,'The SSH user cannot read /var/log/gateways.log.');
+  assert.equal(results.get('arp').issue,'');
+  assert.equal(results.get('disk').issue,'');
+  assert.equal(results.get('processes').issue,'The SSH connection closed before diagnostics finished.');
+  assert.equal(sshFailure('Host key verification failed.',255),'SSH host key verification failed');
+  assert.equal(sshFailure('No matching host key type found',255),'SSH algorithms offered by the server are incompatible with this client.');
+  assert.equal(sshFailure('',126),'The remote diagnostic shell exited with status 126.');
 });
 test('offset-preserving times handle both occurrences of a daylight saving fold',()=>{
   const earlier=readTime('2026-11-01T01:30:00-06:00');
