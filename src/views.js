@@ -2,7 +2,7 @@ import { bands, epoch, metrics, severities, symptoms } from './metrics.js';
 import { incidentAnalysis, observations } from './analysis.js';
 import { formatDuration, readTime, stamp, timeField } from './time.js';
 import { firewallReady, routerReady } from './connection.js';
-import { lanAddress } from './config.js';
+import { lanAddress, macPattern } from './config.js';
 import { dnsIdentity } from './dns.js';
 import { clientAddress, pfCommands, pfIntervals, pfSudoReadCommands } from './pfsense.js';
 import { clientLease, isDhcpEvent } from './dhcp.js';
@@ -274,9 +274,15 @@ function chart(ctx,{rows,from,to,unit='',title,markers=[],summary='',gap=50,min,
   const sets=[...Map.groupBy(rows,seriesKey).entries()].slice(0,8);
   const names=apNames(ctx.store);
   const ids=ctx.store.devices();
-  const label=row=>row.label || (ids.get(row.subject)?.name || (row.band && row.subject.startsWith('wl')?
-    `${names.get(row.ap) ?? row.ap} · ${row.band}`:row.subject)+(row.band && !row.subject.startsWith('wl') && row.ap?
-    ` · ${names.get(row.ap) ?? row.ap} ${row.band}`:''));
+  const label=row=>{
+    if (row.label) return row.label;
+    const ap=ctx.config.apNames.get(row.ap) || names.get(row.ap) || row.ap;
+    const name=ids.get(row.subject)?.name;
+    if (macPattern.test(row.subject)) return [name || row.subject,ap,row.band].filter(Boolean).join(' · ');
+    if (name) return name;
+    if (row.band && row.subject.startsWith('wl')) return `${ap} · ${row.band}`;
+    return row.band && ap?`${row.subject} · ${ap} ${row.band}`:row.subject;
+  };
   const ticks=tickValues.map((v,i)=>{
     const py=y(v);
     const t=from+(to-from)*i/4, px=x(t);

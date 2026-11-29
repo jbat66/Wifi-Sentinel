@@ -434,7 +434,8 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     assert.doesNotMatch(namesIn(await client.page('/clients?q=sort+test&attached=yes')),/Sort test B/);
     const appleMac='80:B9:89:C4:01:94';
     app.ctx.store.record([
-      {ts:epoch()-1,kind:'client',subject:appleMac,values:{rssi:-79},meta:{name:'Signal fixture weak'}},
+      {ts:epoch()-1,kind:'client',subject:appleMac,ap:'ap-living',band:'5 GHz',values:{rssi:-79},
+        meta:{name:'Signal fixture weak',apName:'Living Room'}},
       {ts:epoch()-1,kind:'client',subject:'80:B9:89:C4:01:95',values:{rssi:-67},
         meta:{name:'Signal fixture good',vendor:'ASUS inventory label'}},
       {ts:epoch()-1,kind:'client',subject:'80:B9:89:C4:01:96',values:{rssi:-71},meta:{name:'Signal fixture fair'}},
@@ -446,10 +447,17 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     assert.match(signals,/Signal fixture good[\s\S]*ASUS inventory label[\s\S]*signal-good">-67 dBm<span class="signal-label">, Good/);
     assert.match(signals,/Signal fixture missing[\s\S]*Locally Created MAC/);
     assert.equal([...namesIn(signals).matchAll(/class="signal-reading /g)].length,3);
+    app.ctx.store.addDevice({mac:appleMac,name:'Named client',type:'',location:'',priority:'',notes:''},true);
+    app.ctx.store.record([{ts:epoch()-90,kind:'client',subject:appleMac,ap:'ap-bedroom',band:'2.4 GHz',
+      values:{rssi:-64},meta:{apName:'Bedroom'}}]);
     const chartDevice='/clients/80%3AB9%3A89%3AC4%3A01%3A94';
     const signalDetail=await client.page(chartDevice);
     assert.match(signalDetail,/<dt>Manufacturer<\/dt><dd>Apple, Inc\.<\/dd>/);
     assert.match(signalDetail,/Signal<\/span><strong><span class="signal-reading signal-weak">-79 dBm/);
+    for (const label of ['Named client · Bedroom · 2.4 GHz','Named client · Living Room · 5 GHz']) {
+      assert.ok(signalDetail.includes('</i>'+label+'</span>'));
+      assert.ok(signalDetail.includes('data-tip="'+label+' · '));
+    }
     const better=signalDetail.match(/<text x="(\d+)" y="(\d+)">Better<\/text>/);
     const worse=signalDetail.match(/<text x="(\d+)" y="(\d+)">Worse<\/text>/);
     const gridEnd=signalDetail.match(/x2="(\d+)"[^>]*class="gridline"/);
