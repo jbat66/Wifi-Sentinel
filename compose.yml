@@ -19,7 +19,7 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: "${SSH_DIR:-/mnt/user/appdata/wifi-sentinel-secrets}"
+        source: "${SSH_DIR:-/mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets}"
         target: /run/ssh
         read_only: true
         bind:
@@ -27,6 +27,7 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+      - /data/wifi-sentinel-secrets:ro
     cap_drop:
       - ALL
     security_opt:

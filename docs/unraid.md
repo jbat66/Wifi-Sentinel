@@ -33,7 +33,7 @@ curl -fLO "$base/wifi-sentinel-linux-amd64.tar.gz" &&
 In the Unraid terminal, create the appdata and credential directories. Use a writable appdata location backed by local disks for SQLite. A cache-pool appdata path is fine. Avoid an SMB/NFS mount inside the container.
 
 ```sh
-mkdir -p /mnt/user/appdata/wifi-sentinel /mnt/user/appdata/wifi-sentinel-secrets
+mkdir -p /mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets
 if [ ! -e /mnt/user/appdata/wifi-sentinel/config.json ]; then
   curl -fL https://raw.githubusercontent.com/jbat66/Wifi-Sentinel/main/config.example.json \
     -o /mnt/user/appdata/wifi-sentinel/config.json
@@ -44,7 +44,7 @@ Edit the copy of `config.json` to match the router. Leave the SSH identity and `
 
 ## Add credentials
 
-Place these three files in the credentials directory from the template (`/mnt/user/appdata/wifi-sentinel-secrets` by default), or the `SSH_DIR` from `.env` if using Compose. The container mounts the directory read-only.
+Place these three files in the credentials directory from the template (`/mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets` by default), or the `SSH_DIR` from `.env` if using Compose. The container mounts the directory read-only at `/run/ssh`. The extra read-only tmpfs mount at `/data/wifi-sentinel-secrets` hides the second path through the writable appdata mount. If migrating an existing container, stop it before relocating credential files and update its credentials directory mapping. Keep the appdata mapping and database in place.
 
 | Host filename | Contents |
 | --- | --- |
@@ -58,9 +58,10 @@ Set the appdata directory and the secret files to the `PUID:PGID` configured in 
 
 ```sh
 chown 1000:1000 /mnt/user/appdata/wifi-sentinel /mnt/user/appdata/wifi-sentinel/config.json
-chown 1000:1000 /mnt/user/appdata/wifi-sentinel-secrets /mnt/user/appdata/wifi-sentinel-secrets/router_key /mnt/user/appdata/wifi-sentinel-secrets/known_hosts /mnt/user/appdata/wifi-sentinel-secrets/web_password
-chmod 0700 /mnt/user/appdata/wifi-sentinel-secrets
-chmod 0600 /mnt/user/appdata/wifi-sentinel-secrets/router_key /mnt/user/appdata/wifi-sentinel-secrets/known_hosts /mnt/user/appdata/wifi-sentinel-secrets/web_password
+secrets=/mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets
+chown 1000:1000 "$secrets" "$secrets/router_key" "$secrets/known_hosts" "$secrets/web_password"
+chmod 0700 "$secrets"
+chmod 0600 "$secrets/router_key" "$secrets/known_hosts" "$secrets/web_password"
 ```
 
 ## Start with Compose

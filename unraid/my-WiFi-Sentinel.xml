@@ -14,12 +14,12 @@
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
   <Icon>https://raw.githubusercontent.com/jbat66/Wifi-Sentinel/main/public/icon-512.png</Icon>
   <TemplateURL>false</TemplateURL>
-  <ExtraParams>--init --read-only --tmpfs=/tmp --cap-drop=ALL --security-opt=no-new-privileges:true --sysctl 'net.ipv4.ping_group_range=0 2147483647' --stop-timeout=20 --log-driver=json-file --log-opt=max-size=5m --log-opt=max-file=3</ExtraParams>
+  <ExtraParams>--init --read-only --tmpfs=/tmp --tmpfs=/data/wifi-sentinel-secrets:ro --cap-drop=ALL --security-opt=no-new-privileges:true --sysctl 'net.ipv4.ping_group_range=0 2147483647' --stop-timeout=20 --log-driver=json-file --log-opt=max-size=5m --log-opt=max-file=3</ExtraParams>
   <PostArgs/>
   <Requires>A local config.json and the credentials listed in the setup guide.</Requires>
   <Config Name="Dashboard port" Target="8080" Default="8080" Mode="tcp" Description="Choose an available host port for the dashboard." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
   <Config Name="Appdata" Target="/data" Default="/mnt/user/appdata/wifi-sentinel" Mode="rw" Description="Place config.json here. The SQLite database stays in this directory." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/wifi-sentinel</Config>
-  <Config Name="Credentials directory" Target="/run/ssh" Default="/mnt/user/appdata/wifi-sentinel-secrets" Mode="ro" Description="Directory containing router_key, verified known_hosts, and web_password. It is mounted read-only." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/wifi-sentinel-secrets</Config>
+  <Config Name="Credentials directory" Target="/run/ssh" Default="/mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets" Mode="ro" Description="Directory containing router_key, verified known_hosts, and web_password. It is mounted read-only." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/wifi-sentinel/wifi-sentinel-secrets</Config>
   <Config Name="Dashboard username" Target="SENTINEL_USER" Default="sentinel" Mode="" Description="Sign in with this username and the password stored in web_password." Type="Variable" Display="always" Required="true" Mask="false">sentinel</Config>
   <Config Name="Timezone" Target="TZ" Default="America/Denver" Mode="" Description="Timezone used for charts and incident timestamps." Type="Variable" Display="advanced" Required="true" Mask="false">America/Denver</Config>
   <Config Name="Collection mode" Target="SENTINEL_MODE" Default="live" Mode="" Description="Use live for the router. Simulation requires a separate appdata directory." Type="Variable" Display="advanced" Required="true" Mask="false">live</Config>

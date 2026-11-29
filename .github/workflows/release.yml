@@ -68,16 +68,18 @@ jobs:
           scratch=$(mktemp -d)
           container=sentinel-smoke-test
           trap 'docker rm -f "$container" >/dev/null 2>&1 || true; sudo rm -rf -- "$scratch"' EXIT
-          mkdir -p "$scratch/data" "$scratch/secrets"
+          secrets="$scratch/data/wifi-sentinel-secrets"
+          mkdir -p "$secrets"
           password=$(openssl rand -hex 24)
-          printf '%s\n' "$password" > "$scratch/secrets/web_password"
+          printf '%s\n' "$password" > "$secrets/web_password"
           cp config.example.json "$scratch/data/config.json"
-          sudo chown -R 1000:1000 "$scratch/data" "$scratch/secrets"
+          sudo chown -R 1000:1000 "$scratch/data"
           docker run -d --name "$container" --init --read-only --tmpfs /tmp \
+            --tmpfs /data/wifi-sentinel-secrets:ro \
             --cap-drop ALL --security-opt no-new-privileges:true \
             --sysctl 'net.ipv4.ping_group_range=0 2147483647' \
             -e SENTINEL_MODE=demo -e SENTINEL_CONFIG=/data/config.json \
-            -v "$scratch/data:/data" -v "$scratch/secrets:/run/ssh:ro" \
+            -v "$scratch/data:/data" -v "$secrets:/run/ssh:ro" \
             -p 127.0.0.1::8080 "$IMAGE:$RELEASE_TAG"
           host=$(docker port "$container" 8080/tcp)
           if ! curl -fsS --retry 12 --retry-all-errors --retry-delay 1 "http://$host/healthz"; then
@@ -86,6 +88,11 @@ jobs:
           fi
           curl -fsS -u "sentinel:$password" "http://$host/" > "$scratch/dashboard.html"
           grep -q 'Report Network Problem' "$scratch/dashboard.html"
+          docker exec "$container" sh -ec '
+            test -r /run/ssh/web_password
+            test ! -w /run/ssh
+            test ! -e /data/wifi-sentinel-secrets/web_password
+          '
       - name: Publish GitHub release and image archive
         env:
           GH_TOKEN: ${{ github.token }}
