@@ -11,7 +11,7 @@ import { checkFirewall, clientAddress, FirewallDecoder, parseArp, pfCommands, re
 import { sshFailure } from '../src/router.js';
 import { clientManufacturer } from '../src/mac-vendor.js';
 import { parseLookup } from '../src/dns.js';
-import { readTime,timeField } from '../src/time.js';
+import { formatDuration,readTime,timeField } from '../src/time.js';
 import { start } from '../src/main.js';
 import { epoch } from '../src/metrics.js';
 
@@ -327,6 +327,14 @@ test('offset-preserving times handle both occurrences of a daylight saving fold'
   assert.equal(readTime('2026-11-31T01:30:00-07:00'),undefined);
 });
 
+test('formats association age using the largest elapsed-time unit that fits',()=>{
+  for (const [seconds,expected] of [[0,'0 sec'],[59,'59 sec'],[60,'1 min'],[90,'1.5 min'],
+    [3599,'59.98 min'],[3600,'1 hr'],[5400,'1.5 hr'],[86399,'23.99 hr'],
+    [86400,'1 day'],[129600,'1.5 days']]) {
+    assert.equal(formatDuration(seconds),expected);
+  }
+});
+
 test('rolls up weighted metrics and keeps an old incident through raw retention',()=>{
   const config=settings({retention:{raw:1,minute:2,fiveMinute:3,hour:4}});
   const store=new Store(':memory:');
@@ -438,6 +446,22 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     assert.match(signals,/Signal fixture missing[\s\S]*Locally Created MAC/);
     assert.equal([...namesIn(signals).matchAll(/class="signal-reading /g)].length,3);
     assert.match(await client.page('/clients/80%3AB9%3A89%3AC4%3A01%3A94'),/<dt>Manufacturer<\/dt><dd>Apple, Inc\.<\/dd>/);
+    const chartDevice='/clients/80%3AB9%3A89%3AC4%3A01%3A94';
+    app.ctx.store.record([45,90,5400,129600].map((age,i)=>({
+      ts:epoch()-100*(4-i),kind:'client',subject:appleMac,values:{age,txRate:2050+i*37,rxRate:1320+i*13},
+    })));
+    for (const metric of ['txRate','rxRate']) {
+      const page=await client.page(chartDevice+'?metric='+metric);
+      const tick=page.match(/<text x="(\d+)" y="[^"]+" text-anchor="end">([\d,.]+ Mbps)<\/text>/);
+      assert.ok(tick);
+      assert.ok(Number(tick[1])>=tick[2].length*10);
+      assert.match(tick[2],/^\d,\d{3}/);
+    }
+    const ageChart=await client.page(chartDevice+'?metric=age');
+    for (const tooltip of ['45 sec','1.5 min','1.5 hr','1.5 days']) {
+      assert.ok(ageChart.includes('· '+tooltip+'">'));
+    }
+    assert.match(ageChart,/text-anchor="end">[^<]* days?<\/text>/);
     const device=roster.match(/href="(\/clients\/[^"]+)">Workshop printer/)[1];
     assert.equal((await req(device)).status,200);
     assert.match(await client.page(device),/<dt>Hostname<\/dt><dd>zebra-printer.lan<\/dd>/);

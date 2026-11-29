@@ -1,6 +1,6 @@
 import { bands, epoch, metrics, severities, symptoms } from './metrics.js';
 import { incidentAnalysis, observations } from './analysis.js';
-import { readTime, stamp, timeField } from './time.js';
+import { formatDuration, readTime, stamp, timeField } from './time.js';
 import { firewallReady, routerReady } from './connection.js';
 import { lanAddress } from './config.js';
 import { dnsIdentity } from './dns.js';
@@ -252,14 +252,18 @@ function stat(label,value,caption,style='',href='') {
 }
 const palette=['#087d69','#5167bd','#b75934','#147f9c','#873d7b','#667d25','#9a7018','#647084'];
 const seriesKey = row => `${row.subject}|${row.ap}|${row.band}`;
-function chart(ctx,{rows,from,to,unit='',title,markers=[],summary='',gap=50,min,max}) {
+function chart(ctx,{rows,from,to,unit='',title,markers=[],summary='',gap=50,min,max,duration=false}) {
   if (!rows.length && !markers.length) return `<div class="chart-empty">${empty('No measurements in this time range.')}</div>`;
   const all = rows.map(r=>r.y);
   const floor=min ?? (all.length?Math.min(...all):0);
   const ceiling=max ?? (all.length?Math.max(...all):1);
   const pad=floor===ceiling?Math.max(Math.abs(floor)*.08,1):Math.max((ceiling-floor)*.08,.06);
-  const lo=min ?? floor-pad, hi=max ?? ceiling+pad;
-  const [left,topY,width,height]=[63,15,813,175];
+  const lo=min ?? (duration?Math.max(0,floor-pad):floor-pad), hi=max ?? ceiling+pad;
+  const formatValue=(value,places)=>duration?formatDuration(value):fmt(value,unit,places);
+  const tickValues=Array.from({length:5},(_,i)=>lo+(hi-lo)*i/4);
+  const tickLabels=tickValues.map(value=>formatValue(value,1));
+  const left=Math.max(63,Math.max(...tickLabels.map(label=>label.length))*10+16);
+  const [topY,width,height]=[15,876-left,175];
   const x=ts=>left+(Math.min(to,Math.max(from,ts))-from)/(to-from||1)*width;
   const y=v=>topY+height-(Math.min(hi,Math.max(lo,v))-lo)/(hi-lo||1)*height;
   const timeFormat=new Intl.DateTimeFormat('en-US',to-from>86400?{
@@ -271,11 +275,11 @@ function chart(ctx,{rows,from,to,unit='',title,markers=[],summary='',gap=50,min,
   const label=row=>row.label || (ids.get(row.subject)?.name || (row.band && row.subject.startsWith('wl')?
     `${names.get(row.ap) ?? row.ap} · ${row.band}`:row.subject)+(row.band && !row.subject.startsWith('wl') && row.ap?
     ` · ${names.get(row.ap) ?? row.ap} ${row.band}`:''));
-  const ticks=Array.from({length:5},(_,i)=>{
-    const v=lo+(hi-lo)*i/4, py=y(v);
+  const ticks=tickValues.map((v,i)=>{
+    const py=y(v);
     const t=from+(to-from)*i/4, px=x(t);
     return `<line x1="${left}" y1="${py}" x2="${left+width}" y2="${py}" class="gridline"/>
-      <text x="${left-9}" y="${py+4}" text-anchor="end">${h(fmt(v,unit,1))}</text>
+      <text x="${left-9}" y="${py+4}" text-anchor="end">${h(tickLabels[i])}</text>
       <text x="${px}" y="216" text-anchor="${i===0?'start':i===4?'end':'middle'}">${h(timeFormat.format(t*1000))}</text>`;
   }).join('');
   const brands=sets.map(([,data],i)=>{
@@ -293,8 +297,11 @@ function chart(ctx,{rows,from,to,unit='',title,markers=[],summary='',gap=50,min,
       return group.length===1?`<circle cx="${x(group[0].x)}" cy="${y(group[0].y)}" r="3" fill="${color}"/>`
         :`<path d="${d}" fill="none" stroke="${color}" stroke-width="2.4" vector-effect="non-scaling-stroke"/>`;
     }).join('');
-    const points=data.map(p=>`<circle class="chart-point" cx="${x(p.x).toFixed(1)}" cy="${y(p.y).toFixed(1)}" r="5"
-      data-tip="${h(`${label(p)} · ${stamp(p.x,ctx.config.zone)} · ${fmt(p.y,unit,2)}`)}"><title>${h(fmt(p.y,unit,2))}</title></circle>`).join('');
+    const points=data.map(p=>{
+      const value=formatValue(p.y,2);
+      return `<circle class="chart-point" cx="${x(p.x).toFixed(1)}" cy="${y(p.y).toFixed(1)}" r="5"
+        data-tip="${h(`${label(p)} · ${stamp(p.x,ctx.config.zone)} · ${value}`)}"><title>${h(value)}</title></circle>`;
+    }).join('');
     return {plots,points,name:label(data[0]),color};
   });
   const relevant=markers.filter(m=>m.start<=to && (m.end ?? to)>=from).slice(0,24);
@@ -658,7 +665,8 @@ export function clientDetail(ctx,mac,params) {
 ${section('Connection measurements',`<form class="filters" method="get">${rangeInputs(ctx,times)}<label>Measurement<select name="metric">
   ${Object.entries(metrics.client).map(([m,[l]])=>option(m,l,key)).join('')}</select></label><button>Apply</button></form>
   ${times.error?`<p class="form-message" role="alert">${h(times.error)}</p>`:''}
-  ${chart(ctx,{rows:getSeries(ctx,'client',key,times.from,times.to,{subject:mac}),...times,unit,title:metricTitle,markers:marks,gap:100})}
+  ${chart(ctx,{rows:getSeries(ctx,'client',key,times.from,times.to,{subject:mac}),...times,unit,
+    title:metricTitle,markers:marks,gap:100,duration:key==='age'})}
   <p class="muted">${h([meta.iface,meta.auth,meta.protocol,meta.powerSave,meta.source].filter(Boolean).join(' · '))}</p>`)}
 ${section('Device settings',`<dl class="device-identity"><dt>Hostname</dt><dd>${h(record.hostname || '—')}</dd>
   ${record.hostnameSource.startsWith('pfSense')?`<dt>Hostname source</dt><dd>${h(record.hostnameSource)}</dd>`:''}
@@ -715,7 +723,7 @@ ${section(eventsRequested?'Connection and system events':title,`<form class="fil
   <button type="submit">Apply filters</button></form>
   ${times.error?`<p class="form-message" role="alert">${h(times.error)}</p>`:''}
   ${eventsRequested?showEvents(ctx,ctx.store.eventList(times.from,times.to,500)):chart(ctx,{rows,from:times.from,to:times.to,unit,title,markers,
-    min:key==='busy'||key==='loss'?0:undefined,max:key==='busy'||key==='loss'?100:undefined,summary:tierInfo,
+    min:key==='busy'||key==='loss'?0:undefined,max:key==='busy'||key==='loss'?100:undefined,summary:tierInfo,duration:kind==='client'&&key==='age',
     gap:times.range==='1y'?7200:times.range==='90d'?1200:freshAge(ctx,kind,65)})}
   <div class="panel-link">${link(query('/storage',{range:times.range,from:timeField(times.from,ctx.config.zone),to:timeField(times.to,ctx.config.zone)}),'Export data in this range','text-link')}</div>`)}
 ${eventsRequested?'':section('Recent network events',showEvents(ctx,ctx.store.eventList(times.from,times.to,500)
@@ -740,7 +748,8 @@ export function incidentDetail(ctx,incident,params) {
     ? incident.devices.find(mac=>subjects.includes(mac)) ?? subjects[0] ?? '' :'');
   const main=chart(ctx,{rows:getSeries(ctx,chartKind,chartKey,a.from,a.to,{subject:chartSubject},true),
     from:a.from,to:a.to,title:caption,unit,markers:[incident],gap:freshAge(ctx,chartKind,90),
-    min:chartKey==='busy'||chartKey==='loss'?0:undefined,max:chartKey==='busy'||chartKey==='loss'?100:undefined});
+    min:chartKey==='busy'||chartKey==='loss'?0:undefined,max:chartKey==='busy'||chartKey==='loss'?100:undefined,
+    duration:chartKind==='client'&&chartKey==='age'});
   const tables=a.results.slice(0,60).map(x=>[h(`${x.title} · ${x.label}${x.band?' · '+x.band:''}`),
     ...[x.before,x.baseline,x.during,x.after].map(value=>h(fmt(value,metrics[x.kind][x.key]?.[1],2))),
     h(`${x.n} / ${x.baselineCount} · ${x.confidence}`)]);

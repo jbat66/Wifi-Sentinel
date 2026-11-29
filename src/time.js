@@ -4,6 +4,14 @@ export function stamp(ts,zone) {
     timeZone:zone,month:'short',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit',timeZoneName:'short',
   }).format(ts*1000);
 }
+const durationUnits=[[86400,'day'],[3600,'hour'],[60,'minute'],[1,'second']].map(([seconds,unit])=>[
+  seconds,new Intl.NumberFormat('en-US',{style:'unit',unit,unitDisplay:'short',maximumFractionDigits:2,roundingMode:'trunc'}),
+]);
+export function formatDuration(seconds) {
+  if (!Number.isFinite(seconds) || seconds<0) return '—';
+  const [scale,format]=durationUnits.find(([scale])=>seconds>=scale) ?? durationUnits.at(-1);
+  return format.format(seconds/scale);
+}
 export function timeField(ts,zone) {
   if (!Number.isFinite(ts)) return '';
   const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{
