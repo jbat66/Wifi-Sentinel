@@ -24,7 +24,7 @@ export function pingResult(error,stdout='',stderr='',windows=false) {
   const unreachable=/destination.*unreachable|time to live exceeded|TTL expired/i.test(output);
   if (values) return {values,detail:values.success?'ICMP replies received':unreachable?'Destination unreachable':'No ICMP replies received'};
   if (error?.code==='ENOENT') return {values:{},detail:'Ping executable unavailable'};
-  if (/operation not permitted|permission denied|cap_net_raw/i.test(output) || error?.code==='EACCES') {
+  if (/operation not permitted|permission denied|cap_net_raw/i.test(output) || ['EACCES','EPERM'].includes(error?.code)) {
     return {values:{},detail:'Container could not open an ICMP socket (permission denied)'};
   }
   if (/network is unreachable|no route to host|unable to contact IP driver/i.test(output)) {
@@ -43,8 +43,12 @@ export function probe(target, stop) {
     const windows=process.platform==='win32';
     const args=windows?['-n','3','-w','900',target.host]:['-n','-c','3','-W','1','-w','4',target.host];
     return new Promise(resolve => {
-      execFile('ping',args,{signal,windowsHide:true,env:{...process.env,LC_ALL:'C'},maxBuffer:32000},
-        (error,stdout,stderr)=>resolve(pingResult(error,stdout,stderr,windows)));
+      try {
+        execFile('ping',args,{signal,windowsHide:true,env:{...process.env,LC_ALL:'C'},maxBuffer:32000},
+          (error,stdout,stderr)=>resolve(pingResult(error,stdout,stderr,windows)));
+      } catch(error) {
+        resolve(pingResult(error,'','',windows));
+      }
     });
   }
   if (target.method==='http' || target.method==='https') {

@@ -177,6 +177,7 @@ test('reads ICMP loss and distinguishes missing measurements',()=>{
   const restricted=pingResult({code:2},'','ping: socket: Operation not permitted');
   assert.deepEqual(restricted.values,{});
   assert.match(restricted.detail,/ICMP socket.*permission denied/);
+  assert.deepEqual(pingResult({code:'EPERM'}),restricted);
   const blocked=pingResult({code:1},'3 packets transmitted, 0 received, 100% packet loss');
   assert.equal(blocked.values.loss,100);
   assert.equal(blocked.detail,'No ICMP replies received');

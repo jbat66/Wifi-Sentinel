@@ -1,7 +1,11 @@
 FROM node:24-bookworm-slim
 
+# Use the unprivileged ICMP socket granted by ping_group_range at runtime.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends openssh-client iputils-ping ca-certificates \
+    && apt-get install -y --no-install-recommends openssh-client iputils-ping ca-certificates libcap2-bin \
+    && ping_bin="$(command -v ping)" \
+    && if [ -n "$(getcap "$ping_bin")" ]; then setcap -r "$ping_bin"; fi \
+    && chmod u-s "$ping_bin" \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 99 --gid 100 --create-home --home-dir /home/sentinel sentinel
 WORKDIR /app
