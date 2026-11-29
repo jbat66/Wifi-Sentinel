@@ -1,3 +1,5 @@
+<p align="center"><img src="public/icon-large.png" alt="WiFi Sentinel Signal Pulse icon" width="320"></p>
+
 # WiFi Sentinel
 
 WiFi Sentinel is a local network diagnostic app for the ASUS RT-BE86U and AiMesh. It continuously records radio conditions, clients, system health, AiMesh traffic, and optional device probes. Click **Report Network Problem** when something goes wrong, then compare the recorded evidence before, during, and after the incident.

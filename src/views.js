@@ -13,10 +13,9 @@ const symbol = (name) => {
     clients:'M4 4h16v11H4zm4 16h8m-4-5v5',
     incidents:'M12 3 2 20h20zm0 6v5m0 3v.1',
     storage:'M3 6c0-2 4-3 9-3s9 1 9 3-4 3-9 3-9-1-9-3v12c0 2 4 3 9 3s9-1 9-3V6M3 12c0 2 4 3 9 3s9-1 9-3',
-    wifi:'M2 9a16 16 0 0 1 20 0m-16 4a10 10 0 0 1 12 0m-8 4a4 4 0 0 1 4 0m-2 4v.1',
     report:'M12 5v14M5 12h14',
   };
-  return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name] ?? paths.wifi}"/></svg>`;
+  return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
 };
 const section=(heading,content,extra='')=>`<section class="panel ${extra}"><h2>${h(heading)}</h2>${content}</section>`;
 const pill=(text,tone='')=>`<span class="pill ${tone}">${h(text)}</span>`;
@@ -52,8 +51,14 @@ export function layout(ctx,title,tab,content) {
     ['incidents','Incidents','/incidents'],['storage','Storage','/storage']];
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${h(title)} · WiFi Sentinel</title><link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
-<body><aside class="rail"><a href="/" class="brand"><span>${symbol('wifi')}</span><strong>WiFi Sentinel</strong></a>
+<title>${h(title)} · WiFi Sentinel</title>
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 256x256">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+<link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png">
+<link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png">
+<link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
+<body><aside class="rail"><a href="/" class="brand"><img src="/icon-192.png" alt="" width="37" height="37"><strong>WiFi Sentinel</strong></a>
 <nav aria-label="Main navigation">${nav.map(([key,name,path])=>`<a href="${path}"${tab===key?' aria-current="page"':''}>${symbol(key)}${h(name)}</a>`).join('')}</nav>
 <div class="rail-foot">${pill(status.label,status.tone)}<span>${h(ctx.config.zone.replaceAll('_',' '))}</span></div></aside>
 <main class="main">${content}<footer>WiFi Sentinel <span>${h(status.label)}</span></footer></main>

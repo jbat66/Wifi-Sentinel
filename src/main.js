@@ -19,9 +19,14 @@ export function equal(a,b) {
   return timingSafeEqual(hash(a),hash(b));
 }
 const assets=new Map([
-  ['/app.css',['text/css',readFileSync(new URL('../public/app.css',import.meta.url))]],
-  ['/app.js',['text/javascript',readFileSync(new URL('../public/app.js',import.meta.url))]],
-]);
+  ['app.css','text/css'],
+  ['app.js','text/javascript'],
+  ['favicon.ico','image/vnd.microsoft.icon'],
+  ['favicon.png','image/png'],
+  ['icon-192.png','image/png'],
+  ['icon-512.png','image/png'],
+  ['icon-large.png','image/png'],
+].map(([file,type])=>[`/${file}`,[type,readFileSync(new URL(`../public/${file}`,import.meta.url))]]));
 class InputError extends Error {}
 function formText(params,field,max) {
   const text=(params.get(field) ?? '').trim();
@@ -52,7 +57,7 @@ function secure(res) {
   res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
 }
 function send(res,body,status=200,type='text/html') {
-  res.writeHead(status,{'Content-Type':`${type}; charset=utf-8`});
+  res.writeHead(status,{'Content-Type':type.startsWith('text/')?`${type}; charset=utf-8`:type});
   res.end(body);
 }
 function redirect(res,path) {res.writeHead(303,{Location:path});res.end();}

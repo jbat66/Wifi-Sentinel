@@ -12,6 +12,7 @@
   <Overview>Monitor an ASUS RT-BE86U and AiMesh, record Wi-Fi incidents, compare device and backhaul traffic, and keep history in SQLite.</Overview>
   <Category>Tools:Utilities</Category>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
+  <Icon>https://raw.githubusercontent.com/jbat66/Wifi-Sentinel/main/public/icon-512.png</Icon>
   <TemplateURL>false</TemplateURL>
   <ExtraParams>--init --read-only --tmpfs=/tmp --cap-drop=ALL --security-opt=no-new-privileges:true --sysctl 'net.ipv4.ping_group_range=0 2147483647' --stop-timeout=20 --log-driver=json-file --log-opt=max-size=5m --log-opt=max-file=3</ExtraParams>
   <PostArgs/>
