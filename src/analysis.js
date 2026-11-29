@@ -15,6 +15,7 @@ export const rules=[
   ['probe','loss','loss','high','ICMP packet loss','Check an application or TCP probe for the same device if it may sleep or limit ICMP.'],
   ['mesh','rssi','backhaulRssi','low','Weak backhaul signal','Check the node location and compare a wired or alternate backhaul if available.'],
   ['mesh','throughput','backhaulMbps','high','Backhaul traffic crossed its configured threshold','Compare the measured traffic with the link capacity and check for correlated probe degradation.'],
+  ['gateway','loss','loss','high','pfSense gateway packet loss','Compare the gateway loss with the local wired probe and Wi-Fi measurements.'],
 ];
 const reading=(row,key)=>key==='throughput'
   ? Number.isFinite(row.values.txMbps)&&Number.isFinite(row.values.rxMbps)?row.values.txMbps+row.values.rxMbps:undefined
@@ -37,6 +38,7 @@ export function observations(store,config,now=epoch(),subject='') {
   const min=Math.ceil(config.thresholds.sustained);
   for (const records of grouped.values()) {
     const last=records.at(-1);
+    if (last.kind==='gateway' && last.ap!==config.firewall.host) continue;
     const interval=(config.intervals[last.kind] ?? config.intervals.client)/1000;
     if (now-last.ts>Math.max(180,interval*2.1)) continue;
     for (const [kind,key,setting,direction,title,action] of rules) {
@@ -98,6 +100,9 @@ const comparisons=[
   ['radio','clients','Associated client count',3],['radio','txAirtime','TX airtime',12],
   ['system','cpu','Router CPU',12],['system','memory','Router memory',7],
   ['probe','loss','ICMP loss',8],['probe','latency','Probe latency',15],
+  ['gateway','loss','pfSense gateway loss',8],['gateway','latency','pfSense gateway latency',15],
+  ['firewallInterface','rxError','pfSense interface RX errors',1],['firewallInterface','txError','pfSense interface TX errors',1],
+  ['firewallInterface','rxDrop','pfSense interface RX drops',1],['firewallInterface','txDrop','pfSense interface TX drops',1],
   ['client','rssi','Client RSSI',5],['client','snr','Client estimated SNR',5],
   ['client','txRate','Client TX PHY rate',12],['client','rxRate','Client RX PHY rate',12],
   ['client','rxError','Client decrypt failures per second',.3],
@@ -162,6 +167,10 @@ export function incidentAnalysis(store,incident,now=epoch()) {
   const mesh=interesting.find(row=>row.ts>=begin && row.ts<end && ['backhaul-gap','backhaul-reconnect'].includes(row.type));
   if (mesh) factors.push({title:'AiMesh telemetry changed during the incident',level:'Observed event',confidence:'Measured',
     evidence:mesh.detail,action:'Check the node and compare its AP clients against clients on the main router.'});
+  const gateway=interesting.find(row=>row.type==='gateway-alarm' && row.ts>=begin && row.ts<end);
+  if (gateway) factors.push({title:'pfSense reported a gateway alarm during the incident',
+    level:'Observed event',confidence:'Measured',ts:gateway.ts,evidence:gateway.subject+' · '+gateway.detail,
+    action:'Compare the gateway measurements with the wired and wireless probes for the same time.'});
   if (!factors.length && covered.length) {
     const change=covered.sort((a,b)=>b.score-a.score)[0];
     factors.push({title:`${change.title} deviated from baseline`,level:'Statistical comparison',confidence:change.confidence,

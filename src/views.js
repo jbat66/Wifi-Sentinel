@@ -1,9 +1,10 @@
 import { bands, epoch, metrics, severities, symptoms } from './metrics.js';
 import { incidentAnalysis, observations } from './analysis.js';
 import { readTime, stamp, timeField } from './time.js';
-import { routerReady } from './connection.js';
+import { firewallReady, routerReady } from './connection.js';
 import { lanAddress } from './config.js';
 import { dnsIdentity } from './dns.js';
+import { clientAddress, pfCommands, pfIntervals } from './pfsense.js';
 
 export const escape = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const h=escape;
@@ -15,6 +16,7 @@ const symbol = (name) => {
     history:'M3 3v18h18M7 15l4-5 4 3 5-7',
     clients:'M4 4h16v11H4zm4 16h8m-4-5v5',
     probes:'M3 12h4l3-7 4 14 3-7h4',
+    firewall:'M12 3 3.7 6.5v5.8c0 4.5 3.3 7.4 8.3 9.2 5-1.8 8.3-4.7 8.3-9.2V6.5L12 3zm-3 9 2 2 4-4',
     incidents:'M12 3 2 20h20zm0 6v5m0 3v.1',
     storage:'M3 6c0-2 4-3 9-3s9 1 9 3-4 3-9 3-9-1-9-3v12c0 2 4 3 9 3s9-1 9-3V6M3 12c0 2 4 3 9 3s9-1 9-3',
     report:'M12 5v14M5 12h14',
@@ -40,12 +42,19 @@ export const probeHistoryUrl=(subject,params,saved)=>query('/history',
 const detailUrl=mac=>`/clients/${encodeURIComponent(mac)}`;
 const incidentUrl=id=>`/incidents/${id}`;
 const tierInfo = 'Older data uses stored averages. Missing measurements appear as gaps.';
+const sourceLabel=kind=>({firewall:'pfSense system',firewallVitals:'pfSense resources',firewallInterface:'pfSense traffic',
+  firewallLink:'pfSense link state',firewallDisk:'pfSense disk',gateway:'pfSense gateways'})[kind]
+  ?? kind[0].toUpperCase()+kind.slice(1);
+const pfLabel=source=>pfCommands[source.slice(3)]?.[1] ?? 'SSH connection';
+const gatewayEvent=event=>['gateway-alarm','gateway-recovery'].includes(event.type);
 const freshness = (source,ctx,now=epoch()) => {
   const row=ctx.store.collection().find(r=>r.source===source);
-  const limit=Math.max(90,(ctx.config.intervals[source] ?? 30000)*2.2/1000);
+  const interval=source.startsWith('pf:')?pfIntervals[pfCommands[source.slice(3)]?.[0]]:ctx.config.intervals[source];
+  const limit=Math.max(90,(interval ?? 30000)*2.2/1000);
   return {row, ok:!!row?.succeeded && now-row.succeeded<=limit && !row.error};
 };
-const freshAge=(ctx,key,min=90)=>Math.max(min,(ctx.config.intervals[key] ?? 30000)*2.2/1000);
+const freshAge=(ctx,key,min=90)=>Math.max(min,(ctx.config.intervals[key] ??
+  (['firewallVitals','firewallLink','firewallDisk'].includes(key)?pfIntervals.detail:30000))*2.2/1000);
 const apNames=store=>new Map(['radio','client','mesh'].flatMap(k=>store.recent(k).map(row=>[row.ap,row.meta.apName || row.ap])).filter(([key])=>key));
 function statusText(ctx) {
   if (ctx.config.mode==='demo') return {label:'Simulation',tone:'warn'};
@@ -71,12 +80,13 @@ export function layout(ctx,title,tab,content) {
   const status=statusText(ctx);
   const nav=[['overview','Overview','/'],['history','History','/history'],['clients','Clients','/clients'],
     ['probes','Probes','/probes'],['incidents','Incidents','/incidents'],['storage','Storage','/storage']];
+  if (ctx.config.firewall.host) nav.splice(4,0,['firewall','pfSense','/pfsense']);
   return `${documentHead(title)}
 <body><aside class="rail"><a href="/" class="brand"><img src="/icon-192.png" alt="" width="37" height="37"><strong>WiFi Sentinel</strong></a>
 <nav aria-label="Main navigation">${nav.map(([key,name,path])=>`<a href="${path}"${tab===key?' aria-current="page"':''}>${symbol(key)}${h(name)}</a>`).join('')}</nav>
-<div class="rail-foot"><div class="rail-actions"><a href="/settings" class="settings-link"${tab==='settings'?' aria-current="page"':''}>${symbol('gear')}Settings</a>
-<form action="/logout" method="post">${token(ctx)}<button class="rail-sign-out" type="submit">Sign out</button></form></div>
-<div class="rail-status">${pill(status.label,status.tone)}<span>${h(ctx.config.zone.replaceAll('_',' '))}</span><span>${h(ctx.version)}</span></div></div></aside>
+<div class="rail-foot"><a href="/settings" class="settings-link"${tab==='settings'?' aria-current="page"':''}>${symbol('gear')}Settings</a>
+<div class="rail-status">${pill(status.label,status.tone)}<span>${h(ctx.config.zone.replaceAll('_',' '))}</span><span>${h(ctx.version)}</span></div>
+<form action="/logout" method="post">${token(ctx)}<button class="rail-sign-out" type="submit">Sign out</button></form></div></aside>
 <main class="main">${content}<footer>WiFi Sentinel <span>${h(status.label)}</span></footer></main>
 <div class="chart-tooltip" hidden role="status"></div></body></html>`;
 }
@@ -141,6 +151,7 @@ ${error?`<p class="form-message" role="alert">${h(error)} Private key fields are
 <div class="stack key-fields"><label>SSH private key<textarea name="routerKey" maxlength="20000" autocomplete="off" spellcheck="false" placeholder="${configured?'Leave blank to keep the saved key':'-----BEGIN OPENSSH PRIVATE KEY-----'}"></textarea></label>
 <label>Verified SSH host key<textarea name="hostKey" maxlength="12000" autocomplete="off" spellcheck="false" placeholder="${configured?'Leave blank to keep the saved host key':'ssh-ed25519 AAAA…'}"></textarea></label></div>
 <p class="muted">Use an unencrypted OpenSSH private key. For the verified host key, paste the router’s public SSH host key or its trusted <code>known_hosts</code> entry.</p></section>
+<section><h2>pfSense firewall</h2>${link('/settings/pfsense','Configure pfSense','button')}</section>
 <section id="optional-probes"><div class="section-line"><h2>Optional probes</h2><button type="button" data-add-probe>Add probe</button></div>
 <p class="muted">Probe private IPv4 addresses. ICMP needs no port. TCP needs a port. HTTP(S) and RTSP can use their default ports.</p>
 <p class="muted" data-probes-empty${probes.length?' hidden':''}>No probes configured.</p>
@@ -148,6 +159,78 @@ ${error?`<p class="form-message" role="alert">${h(error)} Private key fields are
 <template data-probe-template>${probeFields('__INDEX__')}</template></section>
 <div class="dialog-actions"><button class="primary">Save settings</button></div></form>
 </dialog>`);
+}
+function firewallCheckResults(result) {
+  if (!result) return '';
+  if (result.error) return `<p class="form-message" role="alert">${h(result.error)}</p>`;
+  return table(['Check','Result'],result.checks.map(([label,error])=>[
+    h(label),error?`${pill('Degraded','warn')}<span class="cell-sub">${h(error)}</span>`:pill('Succeeded','good'),
+  ]));
+}
+export function firewallSettingsPage(ctx,{saved,error,fields,test}={}) {
+  const f=ctx.config.firewall;
+  const field=key=>h(fields?.get(key) ?? f[key]);
+  const configured=firewallReady(ctx.config);
+  return layout(ctx,'pfSense settings','settings',`${top('pfSense settings','Configure the firewall’s read-only SSH connection.',
+    link('/settings','Back to settings','button'))}
+${section('Firewall connection',`${error?`<p class="form-message" role="alert">${h(error)}</p>`:''}
+${saved?'<p class="notice" role="status">pfSense settings saved.</p>':''}
+<form class="stack" method="post" action="/settings/pfsense">${token(ctx)}
+<div class="settings-fields">
+<label>Host<input name="host" value="${field('host')}" placeholder="10.0.0.1" maxlength="15"></label>
+<label>SSH port<input name="port" type="number" min="1" max="65535" value="${field('port')}"></label>
+<label>SSH username<input name="user" value="${field('user')}" maxlength="120"></label>
+<label>Device name<input name="name" value="${field('name')}" maxlength="120"></label></div>
+<label>SSH private key<textarea name="privateKey" maxlength="20000" autocomplete="off" spellcheck="false"
+  placeholder="${configured?'Leave blank to keep the saved key':'-----BEGIN OPENSSH PRIVATE KEY-----'}"></textarea></label>
+<label>Verified SSH host key<textarea name="hostKey" maxlength="12000" autocomplete="off" spellcheck="false"
+  placeholder="${configured?'Leave blank to keep the saved host key':'ssh-ed25519 AAAA…'}"></textarea></label>
+<p class="muted">Use an unencrypted OpenSSH private key. Clear the host to disable pfSense collection.</p>
+<button class="primary">Save pfSense settings</button></form>`)}
+${configured?section('Test connection',`<form action="/pfsense/test" method="post" class="action-row">${token(ctx)}
+  <button>Test saved connection</button>${link('/pfsense','View pfSense','button')}</form>${firewallCheckResults(test)}`):''}`);
+}
+export function firewallPage(ctx,{capture}={}) {
+  const firewall=ctx.config.firewall;
+  const now=epoch();
+  const rows=kind=>ctx.store.recent(kind).filter(row=>row.ap===firewall.host);
+  const history=(kind,metric,subject,label)=>link(query('/history',{kind,metric,subject,ap:firewall.host}),label,'text-link');
+  const syst=Object.assign({},...['firewall','firewallVitals'].flatMap(kind=>rows(kind))
+    .filter(row=>now-row.ts<450).map(row=>row.values));
+  const links=new Map(rows('firewallLink').filter(row=>now-row.ts<450).map(row=>[row.subject,row.values.up]));
+  const status=ctx.store.collection().filter(row=>row.source.startsWith('pf:'));
+  const diagnosticForm=firewallReady(ctx.config)&&ctx.config.mode==='live'&&ctx.config.rawLimit
+    ?`<form action="/pfsense/capture" method="post">${token(ctx)}<button>Capture diagnostics</button></form>`:'';
+  return layout(ctx,firewall.name,'firewall',`${top(firewall.name,firewall.host || 'Configure a firewall to start collection.',
+    `<div class="action-row">${link('/settings/pfsense','pfSense settings','button')}${diagnosticForm}</div>`)}
+${capture?section('Diagnostic capture',`${capture.stored?'<p class="notice" role="status">Capture saved under Storage.</p>':''}
+ ${capture.stored?link('/storage','Open Storage','button'):''}${firewallCheckResults(capture)}`):''}
+<div class="stats">${stat('CPU load (1m)',fmt(syst.load1),'Load average')}
+${stat('CPU temperature',fmt(syst.temperature,'°C'),'Hottest core')}
+${stat('PF states',fmt(syst.states),'Active entries')}
+${stat('Free memory',fmt(syst.memFree,'MiB'),'Latest sample')}</div>
+<div class="dashboard-grid">
+${section('System measurements',`<div class="action-row">${[['firewall','load1','CPU load'],['firewall','uptime','Uptime'],
+ ['firewallVitals','cpu','CPU usage'],['firewallVitals','temperature','Temperature'],['firewallVitals','memFree','Memory'],
+ ['firewall','states','Firewall states'],['firewallVitals','mbufsInUse','Network buffers']]
+ .map(([kind,metric,label])=>history(kind,metric,firewall.host,label)).join(' ')}</div>`)}
+${section('Gateways',rows('gateway').length?table(['Gateway','Round-trip time','Variation','Loss','Last read'],
+ rows('gateway').map(row=>[history('gateway','latency',row.subject,row.subject),h(fmt(row.values.latency,'ms')),
+  h(fmt(row.values.variation,'ms')),history('gateway','loss',row.subject,fmt(row.values.loss,'%')),
+  h(stamp(row.ts,ctx.config.zone))])):empty('Waiting for gateway measurements.'))}
+${section('Interface traffic and errors',rows('firewallInterface').length?table(['Interface','Carrier','TX','RX','TX errors','RX errors','TX drops','RX drops'],
+ rows('firewallInterface').map(row=>[h(row.subject),h(links.has(row.subject)?links.get(row.subject)?'Active':'No carrier':'—'),
+  ...[['txMbps','Mbps'],['rxMbps','Mbps'],['txError','/s'],['rxError','/s'],['txDrop','/s'],['rxDrop','/s']]
+    .map(([metric,unit])=>history('firewallInterface',metric,row.subject,fmt(row.values[metric],unit))) ])):empty(),'span-two')}
+${section('Disk usage',rows('firewallDisk').length?table(['Mount','Used'],rows('firewallDisk').map(row=>[
+  history('firewallDisk','used',row.subject,row.subject),h(fmt(row.values.used,'%'))])):empty())}
+${section('Gateway alarms and recoveries',showEvents(ctx,ctx.store.eventList(now-86400,now,500)
+  .filter(event=>gatewayEvent(event)&&event.ap===firewall.host).slice(0,20)))}
+${section('Data collection',status.length?table(['Check','Last successful','Status'],status.map(row=>[
+  h(pfLabel(row.source)),h(stamp(row.succeeded,ctx.config.zone)),row.error?
+    `${pill('Degraded','warn')}<span class="cell-sub">${h(row.error)}</span>`:
+    freshness(row.source,ctx,now).ok?pill('Current','good'):pill('Stale','neutral'),
+])):empty(),'span-two')}</div>`);
 }
 function table(headers,rows,attribute='') {
   return `<div class="table-scroll"><table ${attribute}><thead><tr>${headers.map(c=>typeof c==='string'?`<th scope="col">${h(c)}</th>`:
@@ -394,9 +477,10 @@ export function dashboard(ctx,params) {
   const goodDate=statuses.reduce((latest,s)=>Math.max(latest,s.succeeded ?? 0),0);
   const devices=ctx.store.devices();
   const dns=ctx.store.dnsNames(ctx.config.dnsServer);
+  const arp=ctx.store.firewallArp(ctx.config.firewall.host,now);
   const affected=[...new Map([...weak,...hot].map(row=>[row.subject,row])).values()].slice(0,8);
   const latestEvents=ctx.store.eventList(now-3600,now,600)
-    .filter(e=>['driver-disconnect','disappearance','roam','band-change','backhaul-gap','radio-reset','dfs'].includes(e.type)).slice(0,6);
+    .filter(e=>gatewayEvent(e)||['driver-disconnect','disappearance','roam','band-change','backhaul-gap','radio-reset','dfs'].includes(e.type)).slice(0,6);
   return layout(ctx,'Network overview','overview',`${top('Network overview','Check Wi-Fi health and capture disruptions while they happen.',report(ctx))}
 ${ctx.config.mode==='live'&&!routerReady(ctx.config)?`<section class="notice setup-notice"><div><strong>Router configuration needed</strong><p>Open Settings to add your router and SSH credentials before collection starts.</p></div>${link('/settings','Open settings','button')}</section>`:''}
 <div class="stats">${stat('Network health',overall,active.length?`${active.length} open incident${active.length===1?'':'s'}`:'No open incidents',
@@ -411,8 +495,10 @@ ${section('Wi-Fi radios',`<div class="radio-grid">${['2.4 GHz','5 GHz'].map(b=>r
 ${chart(ctx,{rows:data,from:start,to:now,unit:'%',min:0,max:100,title:'Channel busy by frequency band',markers:ctx.store.incidents(start,now)})}`)}
 ${section('Incidents',`${incidentsList(ctx,ctx.store.incidents(),true)}<div class="panel-link">${link('/incidents','View all incidents','text-link')}</div>`)}
 ${section('AiMesh & backhaul',meshOverview(ctx,now))}
+${ctx.config.firewall.host?section('pfSense firewall',`<p>${h(ctx.config.firewall.name)} · ${h(ctx.config.firewall.host)}</p>
+  ${link('/pfsense','Firewall and gateway status','button')}`):''}
 ${section('Clients to check',affected.length?table(['Device','AP and band','RSSI','Retries / packet'],affected.map(row=>[
-  link(detailUrl(row.subject),devices.get(row.subject)?.name || dns.get(dnsIdentity(row.subject,row.meta.ip?.trim()))?.hostname || row.meta.name || row.subject),
+  link(detailUrl(row.subject),devices.get(row.subject)?.name || dns.get(dnsIdentity(row.subject,clientAddress(row,arp).ip))?.hostname || row.meta.name || row.subject),
   h(`${row.meta.apName||row.ap} · ${row.band}`),h(fmt(row.values.rssi,'dBm')),h(fmt(row.values.retry,'',2)),
 ])):empty('No current client readings crossed the signal or retry threshold.'))}
 ${section('Active probes',activeProbes(ctx,probes),'span-two')}
@@ -422,7 +508,7 @@ ${observationCards(ctx,cards.slice(0,10),{ignored,showIgnored})}`,'span-two','re
 ${section('Recent connection and driver events',showEvents(ctx,latestEvents))}
 ${section('Data collection',`<p class="muted">Last successful sample ${h(goodDate?stamp(goodDate,ctx.config.zone):'—')}</p>
   ${statuses.length?table(['Source','Last successful','Status'],statuses.map(s=>[
-    h(s.source),h(s.succeeded?stamp(s.succeeded,ctx.config.zone):'—'),s.error?`${pill('Degraded','warn')}<span class="cell-sub">${h(s.error)}</span>`
+    h(s.source.startsWith('pf:')?'pfSense · '+pfLabel(s.source):s.source),h(s.succeeded?stamp(s.succeeded,ctx.config.zone):'—'),s.error?`${pill('Degraded','warn')}<span class="cell-sub">${h(s.error)}</span>`
       :freshness(s.source,ctx).ok?pill('Current','good'):pill('Stale','neutral'),
   ])):empty()}`)}
 </div>`);
@@ -432,9 +518,11 @@ function visibleClients(ctx) {
   const dns=ctx.store.dnsNames(ctx.config.dnsServer);
   const current=new Map(latest.map(row=>[row.subject,row]));
   const now=epoch();
+  const arp=ctx.store.firewallArp(ctx.config.firewall.host,now);
   return [...new Set([...current.keys(),...saved.keys()])].map(mac=>{
     const row=current.get(mac);
-    return {mac,profile:saved.get(mac) ?? {},row,hostname:dns.get(dnsIdentity(mac,row?.meta.ip?.trim()))?.hostname,
+    const address=clientAddress(row ?? {subject:mac,meta:{}},arp);
+    return {mac,profile:saved.get(mac) ?? {},row,address,hostname:dns.get(dnsIdentity(mac,address.ip))?.hostname,
       manufacturer:row?.meta.vendor?.trim(),lastSeen:row?.meta.lastSeen ?? row?.ts,
       active:!!row && now-(row.meta.lastSeen ?? row.ts)<=freshAge(ctx,'client',210)};
   });
@@ -444,7 +532,7 @@ export function clientProbePage(ctx,mac,error='',fields) {
   const record=visibleClients(ctx).find(client=>client.mac===mac);
   if (!record) return null;
   const name=deviceLabel(record);
-  const address=record.row?.meta.ip?.trim();
+  const address=record.address.ip;
   const used=new Set(ctx.config.probes.map(probe=>probe.label));
   let label=name.slice(0,60);
   for (let suffix=2;used.has(label);suffix++) label=`${name.slice(0,60-String(suffix).length-3)} (${suffix})`;
@@ -475,7 +563,7 @@ export function clients(ctx,params) {
     return difference*(dir==='asc'?1:-1)||collation.compare(a.mac,b.mac);
   };
   const visible=all.filter(i=>(!ap || i.row?.ap===ap) && (attached!=='yes'||i.active) && (attached!=='no'||!i.active)
-    && (!needle || [deviceLabel(i),i.hostname,i.manufacturer,i.mac,i.row?.meta.ip,i.profile.location,i.profile.type].some(x=>x?.toLowerCase().includes(needle)))).sort(order);
+    && (!needle || [deviceLabel(i),i.hostname,i.manufacturer,i.mac,i.address.ip,i.profile.location,i.profile.type].some(x=>x?.toLowerCase().includes(needle)))).sort(order);
   const names=apNames(ctx.store);
   const header=(key,label)=>({label,direction:sort===key?dir:'',href:query('/clients',{
     q:needle,ap,attached,sort:key,dir:sort===key?(dir==='asc'?'desc':'asc'):key==='last'?'desc':'asc',
@@ -493,7 +581,8 @@ ${section('Device roster',`<form class="filters" method="get" action="/clients">
     header('manufacturer','Manufacturer'),header('ap','Access point'),header('band','Band'),header('signal','Signal'),
     header('tx','TX PHY rate'),header('rx','RX PHY rate'),header('last','Last seen')],visible.map(i=>{
     const r=i.row,m=r?.meta,v=r?.values;
-    return [`${link(detailUrl(i.mac),deviceLabel(i))}<span class="cell-sub">${h([m?.ip,i.profile.location].filter(Boolean).join(' · '))}</span>`,
+    return [`${link(detailUrl(i.mac),deviceLabel(i))}<span class="cell-sub">${h([i.address.ip,i.address.checked?
+       `pfSense ARP · ${stamp(i.address.checked,ctx.config.zone)}`:'',i.profile.location].filter(Boolean).join(' · '))}</span>`,
       h(i.hostname || '—'),h(i.mac),h(i.manufacturer || '—'),
       m?`${h(m.apName || r.ap)}${i.active?'':`<span class="cell-sub">Last observed here</span>`}`:'—',
       h(r?.band || '—'),h(fmt(v?.rssi,'dBm')),h(fmt(v?.txRate,'Mbps')),h(fmt(v?.rxRate,'Mbps')),
@@ -519,7 +608,9 @@ export function clientDetail(ctx,mac,params) {
   });
   const label=deviceLabel(record);
   const fields=['name','type','location','priority','notes'];
-  return layout(ctx,label,'clients',`${top(label,`${mac}${meta.ip?' · '+meta.ip:''}`,link('/clients','All clients','button'))}
+  const address=record.address;
+  return layout(ctx,label,'clients',`${top(label,[mac,address.ip,address.checked?
+    `pfSense ARP · ${stamp(address.checked,ctx.config.zone)}`:''].filter(Boolean).join(' · '),link('/clients','All clients','button'))}
 <div class="stats">${stat('Association',meta.apName || '—',r?`${r.band} · ${record.active?'Recently observed':'Last seen '+stamp(meta.lastSeen??r.ts,ctx.config.zone)}`:'Awaiting association')}${stat('Signal',fmt(v?.rssi,'dBm'),
   `Estimated SNR ${fmt(v?.snr,'dB')}`)}${stat('PHY link rates',fmt(v?.txRate,'Mbps'),`RX ${fmt(v?.rxRate,'Mbps')}`)}
   ${stat('Retries per packet',fmt(v?.retry,'',2),`${fmt(v?.txFail,'/s',2)} TX failures`)}</div>
@@ -555,6 +646,7 @@ export function history(ctx,params) {
   const band=(params.get('band') ?? '').slice(0,30);
   const [title,unit]=metrics[kind][key];
   const names=apNames(ctx.store),devices=ctx.store.devices();
+  if (ctx.config.firewall.host) names.set(ctx.config.firewall.host,ctx.config.firewall.name);
   const subjectChoices=new Set(ctx.store.subjects(kind,times.from,times.to).map(row=>row.subject));
   let edit='';
   if (kind==='probe') {
@@ -573,10 +665,10 @@ export function history(ctx,params) {
 ${edit && params.get('saved')==='yes'?'<p class="notice" role="status">Probe saved.</p>':''}
 ${section(eventsRequested?'Connection and system events':title,`<form class="filters" action="/history" method="get">
   ${rangeInputs(ctx,times)}
-  <label>Source<select name="kind" data-kind>${[...Object.keys(metrics),'events'].map(k=>option(k,k[0].toUpperCase()+k.slice(1),eventsRequested?'events':kind)).join('')}</select></label>
+  <label>Source<select name="kind" data-kind>${[...Object.keys(metrics),'events'].map(k=>option(k,sourceLabel(k),eventsRequested?'events':kind)).join('')}</select></label>
   ${eventsRequested?'':`<label>Measurement<select name="metric">${Object.entries(metrics[kind]).map(([k,[name]])=>option(k,name,key)).join('')}</select></label>
   <label>Target<select name="subject">${option('','All targets',useTarget)}${subjects.map(s=>option(s,devices.get(s)?.name || s,useTarget)).join('')}</select></label>
-  <label>Access point<select name="ap">${option('','All access points',ap)}${[...names].map(([id,l])=>option(id,l,ap)).join('')}</select></label>
+  <label>Access point or collector<select name="ap">${option('','All sources',ap)}${[...names].map(([id,l])=>option(id,l,ap)).join('')}</select></label>
   <label>Band<select name="band">${['','2.4 GHz','5 GHz','Ethernet'].map(b=>option(b,b||'All bands',band)).join('')}</select></label>`}
   <button type="submit">Apply filters</button></form>
   ${times.error?`<p class="form-message" role="alert">${h(times.error)}</p>`:''}
@@ -584,8 +676,8 @@ ${section(eventsRequested?'Connection and system events':title,`<form class="fil
     min:key==='busy'||key==='loss'?0:undefined,max:key==='busy'||key==='loss'?100:undefined,summary:tierInfo,
     gap:times.range==='1y'?7200:times.range==='90d'?1200:freshAge(ctx,kind,65)})}
   <div class="panel-link">${link(query('/storage',{range:times.range,from:timeField(times.from,ctx.config.zone),to:timeField(times.to,ctx.config.zone)}),'Export data in this range','text-link')}</div>`)}
-${eventsRequested?'':section('Recent roaming, backhaul and radio events',showEvents(ctx,ctx.store.eventList(times.from,times.to,500)
-  .filter(e=>['roam','band-change','channel-change','dfs','backhaul-gap','backhaul-reconnect','radio-reset'].includes(e.type)).slice(0,40)))}`);
+${eventsRequested?'':section('Recent network events',showEvents(ctx,ctx.store.eventList(times.from,times.to,500)
+  .filter(e=>gatewayEvent(e)||['roam','band-change','channel-change','dfs','backhaul-gap','backhaul-reconnect','radio-reset'].includes(e.type)).slice(0,40)))}`);
 }
 export function incidents(ctx) {
   const all=ctx.store.incidents();
@@ -620,7 +712,7 @@ ${stat('Investigation context',`${incident.before_s/60}m / ${incident.after_s/60
 ${stat('Affected devices',String(incident.devices.length),incident.symptoms.length?`${incident.symptoms.length} recorded symptoms`:'No symptoms entered')}</div>
 <div class="dashboard-grid">
 ${section('Incident timeline',`<form class="filters" method="get">
-<label>Source<select name="kind" data-kind>${Object.keys(metrics).map(k=>option(k,k[0].toUpperCase()+k.slice(1),chartKind)).join('')}</select></label>
+<label>Source<select name="kind" data-kind>${Object.keys(metrics).map(k=>option(k,sourceLabel(k),chartKind)).join('')}</select></label>
 <label>Measurement<select name="metric">${Object.entries(metrics[chartKind]).map(([k,[name]])=>option(k,name,chartKey)).join('')}</select></label>
 <label>Target<select name="subject">${option('','All targets',chartSubject)}${subjects.map(s=>option(s,ctx.store.devices().get(s)?.name||s,chartSubject)).join('')}</select></label>
 <button>Apply</button></form><h3>${h(caption)}</h3>${main}`,'span-two')}

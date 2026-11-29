@@ -39,6 +39,14 @@ Choose **Ignore** on an observation to exclude that condition from **Network hea
 
 Advanced options such as intervals, thresholds, retention, incident windows, and device import can use the optional [configuration file](config.example.json). Set `SENTINEL_CONFIG` for a custom path, then restart after edits. Router and probe settings saved in the WebUI take precedence over the file. Use the UTC offset shown in prefilled incident times and custom ranges. SQL timestamps are stored in UTC.
 
+### Optional pfSense monitoring
+
+In live mode, open **Settings → Configure pfSense**. Enter the firewall’s private IPv4 address, SSH port and username, the private key authorized for that user, and the verified **pfSense** SSH host key. Save, then use **Test saved connection** to see each check’s result. The pfSense key is stored separately from the ASUS key in the credentials mount. To disable collection, clear the host and save.
+
+Use the **pfSense** menu for firewall load and state counts, interface traffic and errors, disk usage, and gateway measurements. WiFi Sentinel polls the firewall every 30 seconds for fast metrics, every minute for ARP, and every three minutes for slower system metrics. Fresh, unambiguous private IPv4 mappings from pfSense fill in missing ASUS addresses for known clients and feed the existing DNS lookup. Gateway latency and loss use readable local dpinger sockets. Gateway alarm and recovery events come from the pfSense gateway log when the SSH account can read it.
+
+Only `sudo -n /sbin/pfctl -si`, `sudo -n /sbin/pfctl -vvsI`, and `sudo -n /sbin/pfctl -st` use sudo. Checks report failures individually when output or permissions are unavailable. **Capture diagnostics** on the pfSense page stores a bounded snapshot under **Storage**, including routing, process, protocol, and PF details. The existing raw capture limit and retention apply.
+
 ## Operational checks
 
 - **Data collection** shows per-source errors and last successful samples. Temporary router connection failures are retried automatically.

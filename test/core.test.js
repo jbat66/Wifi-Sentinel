@@ -7,6 +7,7 @@ import { Store } from '../src/store.js';
 import { settings } from '../src/config.js';
 import { RouterDecoder,radioFields,stationFields,remoteScript } from '../src/router.js';
 import { parsePing, pingResult } from '../src/probes.js';
+import { clientAddress, FirewallDecoder, parseArp, pfCommands, readFirewall } from '../src/pfsense.js';
 import { parseLookup } from '../src/dns.js';
 import { readTime,timeField } from '../src/time.js';
 import { start } from '../src/main.js';
@@ -192,6 +193,69 @@ test('reads PTR answers without mistaking the DNS server name for the client',()
   assert.equal(parseLookup('Server:  gateway.lan\nAddress:  192.168.1.1\n\nName:    printer.lan\nAddress:  192.168.1.42\n'),'printer.lan');
   assert.equal(parseLookup('Server:  gateway.lan\n** server can\'t find 42.1.168.192.in-addr.arpa: NXDOMAIN\n'),'');
 });
+
+test('collects pfSense sections independently and decodes traffic, gateway history and ARP',async()=>{
+  const now=1800000000;
+  const firewall={host:'10.0.0.1',name:'pfSense'};
+  const stamp=new Date((now-15)*1000).toISOString();
+  const arp='? (10.0.0.59) at ac:84:c6:b6:c5:59 on igc1 expires in 400 seconds [ethernet]';
+  const traffic=(rx,tx)=>'Name Mtu Network Address Ipkts Ierrs Idrop Ibytes Opkts Oerrs Obytes Coll Drop\n'+
+    'igc0 1500 <Link#1> 02:00:00:00:00:0A 10 2 1 '+rx+' 11 3 '+tx+' 0 6\n'+
+    'igc0 1500 10.0.1.0/24 10.0.1.1 10 - - 99 11 - 80 - -\n'+
+    'lo0 16384 <Link#2> 10 0 0 200 10 0 200 0 0';
+  const raw={
+    clock:now+' -0700',boot:'{ sec = 1799990000, usec = 0 }',uptime:'Up and running',
+    load:'vm.loadavg: { 0.60 0.25 0.17 }',traffic:traffic(4000,9000),
+    pf:'State Table                         Total             Rate\n  current entries                     715',
+    dpinger:'monitor found',gateway:'WAN_DHCP 12000 2200 5\nWAN_FAIL 12000 200 100\nWARMING 0 0 0',
+    gatewayLog:stamp+' fw dpinger 42 - - WAN_DHCP 1.2.3.4: Alarm latency 800ms loss 30%',
+    arp:arp+'\n? (10.0.0.6) at (incomplete) on igc1',
+    thermal:'dev.cpu.0.temperature: 40.0C\ndev.cpu.1.temperature: 42.0C',
+    performance:' procs memory page disks faults cpu\n r b w avm fre flt re pi po fr sr ad in sy cs us sy id\n'+
+      ' 0 0 0 1G 600M 0 0 0 0 0 0 0 0 0 0 1 5 94\n 0 0 0 1G 620M 0 0 0 0 0 0 0 0 0 0 7 9 84',
+    disk:'/dev/ada0 10G 1G 9G 10% /',
+  };
+  const transport=async(_target,script)=>{
+    for (const [, , command] of Object.values(pfCommands)) assert.ok(script.includes(command));
+    return Object.keys(pfCommands).map(key=>'@PFS:'+key+'\n'+(raw[key] ?? 'fixture')+
+      '\n@RC:'+(key==='pfInterfaces'?'1':'0')+'\n').join('');
+  };
+  const groups=['fast','arp','detail','capture'];
+  const decode=new FirewallDecoder();
+  const first=decode.decode(await readFirewall(firewall,groups,undefined,transport),firewall,now);
+  const find=(result,kind,subject)=>result.samples.find(row=>row.kind===kind&&row.subject===subject)?.values;
+  assert.equal(first.failures.pfInterfaces,'The authorized sudo command failed (exit 1).');
+  assert.equal(find(first,'firewall','10.0.0.1').states,715);
+  assert.equal(find(first,'firewall','10.0.0.1').uptime,10000);
+  assert.equal(find(first,'firewallVitals','10.0.0.1').cpu,16);
+  assert.equal(find(first,'firewallVitals','10.0.0.1').memFree,620);
+  assert.equal(find(first,'firewallVitals','10.0.0.1').temperature,42);
+  assert.deepEqual(find(first,'gateway','WAN_DHCP'),{latency:12,variation:2.2,loss:5});
+  assert.equal(find(first,'gateway','WAN_FAIL').latency,undefined);
+  assert.equal(find(first,'gateway','WARMING'),undefined);
+  assert.equal(first.events[0].type,'gateway-alarm');
+  assert.equal(first.events[0].ts,now-15);
+  assert.equal(find(first,'firewallInterface','igc0').txMbps,undefined);
+  assert.equal(find(first,'firewallInterface','lo0').txBytes,200);
+  raw.traffic=traffic(4000,30009000);
+  const second=decode.decode(await readFirewall(firewall,groups,undefined,transport),firewall,now+30);
+  assert.equal(find(second,'firewallInterface','igc0').txMbps,8);
+  raw.boot='{ sec = 1800000031, usec = 0 }';
+  const reboot=decode.decode(await readFirewall(firewall,groups,undefined,transport),firewall,now+60);
+  assert.equal(find(reboot,'firewallInterface','igc0').txMbps,undefined);
+  const store=new Store(':memory:');
+  try {
+    const mac='AC:84:C6:B6:C5:59';
+    store.saveFirewallArp(firewall.host,first.arp,now);
+    const known=store.firewallArp(firewall.host,now);
+    assert.equal(clientAddress({subject:mac,meta:{}},known).ip,'10.0.0.59');
+    assert.equal(clientAddress({subject:mac,meta:{ip:'10.0.0.60'}},known).source,'ASUS');
+    assert.equal(store.firewallArp(firewall.host,now+151).size,0);
+    assert.equal(store.firewallArp('10.0.0.2',now).size,0);
+    store.saveFirewallArp(firewall.host,[...parseArp(arp),{mac,ip:'10.0.0.60',iface:'igc2'}],now);
+    assert.equal(store.firewallArp(firewall.host,now).size,0);
+  } finally {store.close();}
+});
 test('offset-preserving times handle both occurrences of a daylight saving fold',()=>{
   const earlier=readTime('2026-11-01T01:30:00-06:00');
   const later=readTime('2026-11-01T01:30:00-07:00');
@@ -243,7 +307,7 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     }))).flat());
     const home=await logIn(client);
     assert.match(home,/Report Network Problem/);
-    assert.match(home,/<div class="rail-foot">[\s\S]*action="\/logout"[\s\S]*>Sign out<\/button>[\s\S]*<\/aside>/);
+    assert.match(home,/<div class="rail-foot">[\s\S]*<span>v20[^<]+<\/span><\/div>\s*<form action="\/logout"[\s\S]*>Sign out<\/button>[\s\S]*<\/aside>/);
     assert.match(home,/Example incident/);
     assert.match(home,/href="\/probes"/);
     assert.match(home,/<time class="observation-time" datetime="[^"]+Z">/);
@@ -307,6 +371,26 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     assert.match(probeForm,/name="probe_0_label" value="Printer QA"/);
     assert.match(probeForm,/name="probe_0_host" value="192\.168\.1\.51"/);
     assert.match(probeForm,/name="probe_0_mac" value="02:00:00:00:00:11" readonly/);
+    const firewallPath='/settings/pfsense';
+    assert.match(await client.page('/settings'),/href="\/settings\/pfsense">Configure pfSense/);
+    assert.match(await client.page(firewallPath),/placeholder="10\.0\.0\.1"/);
+    const firewallKey=testKey();
+    const firewallFields={host:'10.0.0.1',user:'monitor',port:'2222',name:'Firewall test',
+      privateKey:firewallKey.private,hostKey:firewallKey.public};
+    assert.equal((await submit(firewallPath,{...firewallFields,host:'8.8.8.8'})).status,400);
+    assert.equal((await submit(firewallPath,firewallFields)).headers.get('location'),'/settings/pfsense?saved=yes');
+    assert.equal((await readFile(app.ctx.config.firewall.knownHosts,'utf8')).trim(),'[10.0.0.1]:2222 '+firewallKey.public);
+    assert.doesNotMatch(JSON.stringify(app.ctx.connection.readFirewall()),/OPENSSH/);
+    assert.doesNotMatch(await client.page(firewallPath),/BEGIN OPENSSH PRIVATE KEY-----\n/);
+    app.ctx.store.saveFirewallArp('10.0.0.1',[{mac:'02:00:00:00:00:A1',ip:'10.0.0.51',iface:'igc1'}],epoch());
+    assert.match(await client.page('/clients?q=10.0.0.51'),/Sort test A[\s\S]*10\.0\.0\.51 · pfSense ARP/);
+    assert.match(await client.page('/clients/02%3A00%3A00%3A00%3A00%3AA1'),/pfSense ARP/);
+    assert.match(await client.page('/clients/02%3A00%3A00%3A00%3A00%3AA1/probe'),/name="probe_0_host" value="10\.0\.0\.51"/);
+    app.ctx.store.record([{ts:epoch()-1,kind:'gateway',subject:'WAN_DHCP',ap:'10.0.0.1',values:{latency:12,loss:5}}]);
+    assert.match(await client.page('/pfsense'),/WAN_DHCP[\s\S]*12 ms/);
+    assert.match(await client.page('/history?kind=gateway&metric=loss&subject=WAN_DHCP&ap=10.0.0.1'),/WAN_DHCP/);
+    assert.equal((await submit('/pfsense/test',{},'invalid')).status,400);
+    assert.match(await (await submit('/pfsense/test',{})).text(),/Configure pfSense in live mode/);
     assert.match(await (await req('/history')).text(),/Channel busy/);
     assert.match(await (await req('/download.csv')).text(),/^timestamp_utc/);
     assert.ok((await (await req('/download.json')).json()).length);

@@ -37,6 +37,25 @@ export const metrics = {
     latency: ['Response time', 'ms'], variation: ['Latency variation (population std. dev.)', 'ms'],
     loss: ['ICMP packet loss', '%'], success: ['Probe success', ''],
   },
+  firewall: {
+    uptime:['pfSense uptime','s'],load1:['pfSense load average (1m)',''],load5:['pfSense load average (5m)',''],
+    load15:['pfSense load average (15m)',''],states:['Active PF states',''],
+  },
+  firewallVitals: {
+    temperature:['Hottest CPU core','°C'],
+    cpu:['pfSense CPU usage','%'],memFree:['Free memory','MiB'],swapIns:['Swap pager page-ins since boot',''],
+    mbufsInUse:['Network buffers in use',''],mbufMemory:['Network buffer memory in use','KiB'],
+  },
+  firewallInterface: {
+    txMbps:['pfSense interface TX','Mbps'],rxMbps:['pfSense interface RX','Mbps'],
+    txError:['TX errors / sec','/s'],rxError:['RX errors / sec','/s'],txDrop:['TX drops / sec','/s'],
+    rxDrop:['RX drops / sec','/s'],txBytes:['Bytes transmitted since reset','B'],rxBytes:['Bytes received since reset','B'],
+  },
+  firewallLink: {up:['Interface carrier','']},
+  firewallDisk: {used:['Filesystem used','%']},
+  gateway: {
+    latency:['Gateway round-trip time','ms'],variation:['Gateway latency standard deviation','ms'],loss:['Gateway packet loss','%'],
+  },
 };
 export const symptoms = [
   'IoT devices slow to respond', 'Security camera video freezing', 'Camera disconnected',

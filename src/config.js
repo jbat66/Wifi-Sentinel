@@ -42,6 +42,14 @@ export function routerSettings(r = {}) {
   for (const id of ['identity', 'knownHosts']) text(router[id], id, 500);
   return router;
 }
+export function firewallSettings(f = {}) {
+  const host=f.host ?? '';
+  if (host && !lanAddress(host)) throw new Error('pfSense host must be a private IPv4 address.');
+  const {user,port,identity,knownHosts}=routerSettings({host,user:f.user ?? 'sentinel',port:f.port,
+    identity:f.identity ?? '/run/ssh/pfsense_key',knownHosts:f.knownHosts ?? '/run/ssh/pfsense_known_hosts'});
+  const name=text(f.name ?? 'pfSense','firewall name');
+  return {host,user,port,name,identity,knownHosts};
+}
 
 export function probeSettings(entries = []) {
   if (!Array.isArray(entries) || entries.length > 40) throw new Error('Configure up to 40 probes with unique labels');
@@ -102,7 +110,7 @@ export function settings(input = {}, env = {}) {
   const legacyUser=text(env.SENTINEL_USER ?? input.user ?? 'sentinel','web user',64);
   return { mode, zone, bind, port, database, secretDir, legacyPasswordFile, legacyUser,
     secureCookies: env.SENTINEL_SECURE_COOKIES==='true' || input.secureCookies===true,
-    router, intervals, retention, thresholds, probes, devices, apNames,dnsServer:dnsSettings(input.dnsServer),
+    router, firewall:firewallSettings(input.firewall), intervals, retention, thresholds, probes, devices, apNames,dnsServer:dnsSettings(input.dnsServer),
     before: 60 * number(input.incidents?.beforeMinutes, 15, 1, 1440, 'incident context before'),
     after: 60 * number(input.incidents?.afterMinutes, 15, 1, 1440, 'incident context after'),
     baseline: 60 * number(input.incidents?.baselineMinutes, 60, 5, 1440, 'incident baseline'),

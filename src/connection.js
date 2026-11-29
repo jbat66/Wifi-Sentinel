@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { dnsSettings, routerSettings, probeSettings } from './config.js';
+import { dnsSettings, firewallSettings, routerSettings, probeSettings } from './config.js';
 import { InputError } from './auth.js';
 
 const generation = /^[0-9a-f-]{36}$/;
@@ -80,10 +80,11 @@ function mergeProbes(params) {
   }
   return validProbes(targets);
 }
-export function routerReady(config) {
-  const r=config.router;
+function sshReady(r) {
   return Boolean(r.host && (r.useSshConfig || (existsSync(r.identity) && existsSync(r.knownHosts))));
 }
+export const routerReady=config=>sshReady(config.router);
+export const firewallReady=config=>sshReady(config.firewall);
 export class ConnectionSettings {
   constructor(store,config) {
     this.store=store;
@@ -91,13 +92,72 @@ export class ConnectionSettings {
     this.config=config;
     this.db.exec(`CREATE TABLE IF NOT EXISTS connection_settings(
       singleton INTEGER PRIMARY KEY CHECK(singleton=1), config TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS firewall_connection(
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), config TEXT NOT NULL
     )`);
     this.restore();
+    const firewall=this.readFirewall();
+    if (firewall) this.config.firewall=firewallSettings({...this.config.firewall,...firewall.config,
+      ...(firewall.credentialsId ? this.files(firewall.credentialsId) : {})});
+  }
+  readFirewall() {
+    const row=this.db.prepare('SELECT config FROM firewall_connection WHERE singleton=1').get();
+    return row ? JSON.parse(row.config) : undefined;
+  }
+  saveFirewall(params) {
+    const old=this.config.firewall;
+    const previous=this.readFirewall()?.credentialsId;
+    const input={host:trim(params,'host'),port:trim(params,'port')||22,
+      user:trim(params,'user')||'sentinel',name:trim(params,'name')||'pfSense'};
+    let firewall;
+    try { firewall=firewallSettings({...old,...input}); }
+    catch(error) { throw new InputError(error.message); }
+    const keyText=trim(params,'privateKey'),hostText=trim(params,'hostKey');
+    if (!input.host && (keyText || hostText)) throw new InputError('Enter the pfSense host first.');
+    if (input.host && !hostText && (input.host!==old.host || firewall.port!==old.port || !existsSync(old.knownHosts))) {
+      throw new InputError('Enter a verified pfSense host key for this address and port.');
+    }
+    if (input.host && !keyText && !existsSync(old.identity)) throw new InputError('Paste the pfSense SSH private key.');
+    let credentialsId=previous,created;
+    try {
+      if (keyText || hostText) {
+        const key=keyText?privateKey(keyText):readFileSync(old.identity,'utf8');
+        const hosts=hostText?trustedHosts(hostText,firewall):readFileSync(old.knownHosts,'utf8');
+        credentialsId=randomUUID();
+        created=this.files(credentialsId);
+        this.writeCredentials(created,key,hosts);
+        Object.assign(firewall,{identity:created.identity,knownHosts:created.knownHosts});
+      }
+      this.db.prepare('INSERT OR REPLACE INTO firewall_connection VALUES(1,?)')
+        .run(JSON.stringify({config:{...input,port:firewall.port},credentialsId}));
+    } catch(error) {
+      if (created) {
+        try { rmSync(created.dir,{recursive:true,force:true}); }
+        catch { console.warn('An incomplete pfSense credentials directory could not be removed.'); }
+      }
+      if (['EACCES','EPERM','EROFS','ENOTDIR'].includes(error.code)) {
+        throw new InputError('Cannot save pfSense credentials. Check that the credentials directory is writable.');
+      }
+      throw error;
+    }
+    this.config.firewall=firewall;
+    if (created && previous) {
+      try { rmSync(this.files(previous).dir,{recursive:true,force:true}); }
+      catch { console.warn('An older pfSense credentials directory could not be removed.'); }
+    }
   }
   files(id) {
     if (!generation.test(id)) throw new Error('Invalid credentials record');
     const dir=resolve(this.config.secretDir,'managed-'+id);
     return {dir,identity:join(dir,'router_key'),knownHosts:join(dir,'known_hosts')};
+  }
+  writeCredentials(paths,key,hosts) {
+    mkdirSync(this.config.secretDir,{recursive:true,mode:0o700});
+    if (process.platform!=='win32') chmodSync(this.config.secretDir,0o700);
+    mkdirSync(paths.dir,{mode:0o700});
+    writeFileSync(paths.identity,key,{flag:'wx',mode:0o600});
+    writeFileSync(paths.knownHosts,hosts,{flag:'wx',mode:0o600});
   }
   read() {
     const row=this.db.prepare('SELECT config FROM connection_settings WHERE singleton=1').get();
@@ -180,11 +240,7 @@ export class ConnectionSettings {
         const hosts=hostText ? trustedHosts(hostText,router) : readFileSync(old.knownHosts,'utf8');
         credentialsId=randomUUID();
         created=this.files(credentialsId);
-        mkdirSync(this.config.secretDir,{recursive:true,mode:0o700});
-        if (process.platform!=='win32') chmodSync(this.config.secretDir,0o700);
-        mkdirSync(created.dir,{mode:0o700});
-        writeFileSync(created.identity,key,{flag:'wx',mode:0o600});
-        writeFileSync(created.knownHosts,hosts,{flag:'wx',mode:0o600});
+        this.writeCredentials(created,key,hosts);
         Object.assign(router,{identity:created.identity,knownHosts:created.knownHosts,useSshConfig:false});
       }
       this.write(router,probes,credentialsId,dnsServer);

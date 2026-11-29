@@ -17,7 +17,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .primary:hover{background:var(--accent-hover);color:white}
 .danger{background:var(--warn);border-color:var(--warn);color:white}
 .danger:hover{background:#803515;color:white}
-.rail{position:fixed;inset:0 auto 0 0;width:218px;background:var(--rail);color:var(--rail-ink);display:flex;flex-direction:column;padding:1.4rem .9rem;z-index:2}
+.rail{position:fixed;inset:0 auto 0 0;width:218px;background:var(--rail);color:var(--rail-ink);display:flex;flex-direction:column;padding:1.4rem .9rem;overflow-y:auto;z-index:2}
 .brand{display:flex;align-items:center;gap:.7rem;padding:.55rem .4rem;color:var(--rail-ink);text-decoration:none;font-size:1.18rem;letter-spacing:-.03em;white-space:nowrap}
 .brand:hover{color:white}
 .brand>img{display:block;width:37px;height:37px}
@@ -26,7 +26,6 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .rail nav a:hover,.rail nav a[aria-current]{color:#fff;background:#245346}
 .rail nav a[aria-current]{font-weight:700;box-shadow:inset 3px 0 #69cba7}
 .rail-foot{display:flex;flex-direction:column;align-items:flex-start;gap:.6rem;margin:auto .4rem 0;color:#c1dbcf;font-size:.83rem}
-.rail-actions{display:flex;align-items:center;gap:.25rem;flex-wrap:wrap}
 .rail-status{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .6rem}
 .rail-status>span:nth-child(2){flex-basis:100%}
 .settings-link{display:inline-flex;align-items:center;gap:.55rem;color:var(--rail-ink);text-decoration:none;padding:.4rem .45rem;border-radius:7px;font-size:.95rem;font-weight:650}
@@ -152,15 +151,15 @@ footer{margin:.95rem 0 0;padding:.75rem 0 0;color:var(--muted);border-top:1px so
 @media(max-width:1100px){.dashboard-grid{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}}
 @media(max-width:900px){.rail{width:174px}.main{margin-left:174px}.dashboard-grid{grid-template-columns:minmax(0,1fr)}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:620px){
-  .rail{position:sticky;top:0;width:auto;padding:.38rem .65rem .5rem;gap:.3rem}
+  .rail{position:sticky;top:0;width:auto;padding:.38rem .65rem .5rem;gap:.3rem;overflow:visible}
   .brand{padding:0}.brand>img{height:29px;width:29px}.brand strong{font-size:1rem}
   .rail nav{display:flex;justify-content:space-between;overflow:auto;margin:0;gap:.18rem}
   .rail nav a{font-size:.79rem;padding:.4rem;gap:.2rem;white-space:nowrap}
-  .rail nav svg{display:none}.rail-foot{flex-direction:row;align-items:center;justify-content:space-between;margin:0}
-  .rail-actions{flex-wrap:nowrap}
+  .rail nav svg{display:none}.rail-foot{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:.1rem .4rem;margin:0}
+  .rail-sign-out{min-height:32px;padding:.24rem .45rem}
   .rail-status{justify-content:flex-end;font-size:.7rem}.rail-status>span:nth-child(2){flex-basis:auto}
   .main{margin:0;padding:1rem .7rem}.page-head{align-items:start;flex-direction:column}
-  #recent-observations{scroll-margin-top:10rem}
+  #recent-observations{scroll-margin-top:11rem}
   .page-head h1{font-size:2rem}.stat{padding:.65rem}.radio-tile{padding:.6rem}.filters{align-items:stretch}
 }
 @media(max-width:420px){.settings-fields{grid-template-columns:minmax(0,1fr)}.setup-notice{align-items:start;flex-direction:column}}

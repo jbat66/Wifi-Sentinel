@@ -12,7 +12,7 @@ import { Collector } from './collector.js';
 import { bands,severities,symptoms,epoch,parseJson } from './metrics.js';
 import { readTime } from './time.js';
 import { Auth, InputError, RateLimit } from './auth.js';
-import { ConnectionSettings } from './connection.js';
+import { ConnectionSettings, firewallReady } from './connection.js';
 import { observations } from './analysis.js';
 import * as view from './views.js';
 
@@ -239,6 +239,28 @@ export function buildServer(application) {
           return send(res,view.settingsPage(ctx,error.message,false,fields),400);
         }
       }
+      if (path==='/settings/pfsense') {
+        if (method==='GET') return send(res,view.firewallSettingsPage(ctx,{saved:url.searchParams.get('saved')==='yes'}));
+        let fields;
+        try {
+          fields=await form(req,ctx);
+          ctx.connection.saveFirewall(fields);
+          ctx.collector.reconfigureFirewall();
+          return redirect(res,'/settings/pfsense?saved=yes');
+        } catch(error) {
+          if (!(error instanceof InputError)) throw error;
+          return send(res,view.firewallSettingsPage(ctx,{error:error.message,fields}),400);
+        }
+      }
+      if (method==='POST' && (path==='/pfsense/test' || path==='/pfsense/capture')) {
+        await form(req,ctx);
+        const capture=path==='/pfsense/capture';
+        const results=ctx.config.mode==='live' && firewallReady(ctx.config)
+          ? await ctx.collector.firewallDiagnostics(capture)
+          : {error:'Configure pfSense in live mode before running SSH checks.'};
+        if (capture) return send(res,view.firewallPage(ctx,{capture:results}),results.error?400:200);
+        return send(res,view.firewallSettingsPage(ctx,{test:results}),results.error?400:200);
+      }
       if (path==='/probes/add') {
         if (method==='GET') return send(res,view.addProbePage(ctx));
         let fields;
@@ -279,7 +301,8 @@ export function buildServer(application) {
         }
       }
       if (method==='GET') {
-        const pages={'/':view.dashboard,'/clients':view.clients,'/probes':view.probes,'/history':view.history,'/incidents':view.incidents,'/storage':view.storage};
+        const pages={'/':view.dashboard,'/clients':view.clients,'/probes':view.probes,'/pfsense':view.firewallPage,
+          '/history':view.history,'/incidents':view.incidents,'/storage':view.storage};
         if (Object.hasOwn(pages,path)) return send(res,pages[path](ctx,url.searchParams));
         if (path==='/backup') return await backupFile(req,res,ctx);
         if (['/download.csv','/download.json'].includes(path)) {
@@ -291,7 +314,8 @@ export function buildServer(application) {
           const row=ctx.store.db.prepare('SELECT payload FROM raw_captures WHERE ts=? AND source=?')
             .get(Number(url.searchParams.get('ts')),url.searchParams.get('source'));
           if (row) {
-            res.setHeader('Content-Disposition','attachment; filename="router-capture.txt"');
+            const filename=url.searchParams.get('source')==='pfSense'?'pfsense-capture.txt':'router-capture.txt';
+            res.setHeader('Content-Disposition',`attachment; filename="${filename}"`);
             return send(res,row.payload,200,'text/plain');
           }
         }

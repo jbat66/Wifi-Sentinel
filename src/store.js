@@ -61,6 +61,9 @@ export class Store {
         mac TEXT, address TEXT, resolver TEXT NOT NULL, hostname TEXT NOT NULL, checked INTEGER NOT NULL,
         PRIMARY KEY(mac,address)
       ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS firewall_arp(
+        mac TEXT PRIMARY KEY, ip TEXT NOT NULL, iface TEXT NOT NULL, checked INTEGER NOT NULL, firewall TEXT NOT NULL
+      ) WITHOUT ROWID;
       PRAGMA foreign_keys=ON;
     `);
     this.insert = this.db.prepare(`INSERT OR REPLACE INTO samples VALUES(?,?,?,?,?,?,?)`);
@@ -131,6 +134,24 @@ export class Store {
   dnsNames(resolver) {
     return new Map(this.db.prepare('SELECT * FROM client_dns WHERE resolver=?').all(resolver)
       .map(row=>[dnsIdentity(row.mac,row.address),row]));
+  }
+  saveFirewallArp(firewall,entries,checked) {
+    const byMac=Map.groupBy(entries,row=>row.mac);
+    const byIp=Map.groupBy(entries,row=>row.ip);
+    this.atomic(()=>{
+      this.db.exec('DELETE FROM firewall_arp');
+      const save=this.db.prepare('INSERT INTO firewall_arp VALUES(?,?,?,?,?)');
+      for (const [mac,rows] of byMac) {
+        if (new Set(rows.map(r=>r.ip)).size!==1) continue;
+        const {ip,iface}=rows[0];
+        if (byIp.get(ip).some(r=>r.mac!==mac)) continue;
+        save.run(mac,ip,iface,checked,firewall);
+      }
+    });
+  }
+  firewallArp(firewall,now=epoch()) {
+    return new Map(this.db.prepare('SELECT mac,ip,iface,checked FROM firewall_arp WHERE firewall=? AND checked>=?').all(firewall,now-150)
+      .map(row=>[row.mac,{...row,source:'pfSense ARP'}]));
   }
   saveDns(resolver,results,ts=epoch()) {
     const write=this.db.prepare('INSERT OR REPLACE INTO client_dns VALUES(?,?,?,?,?)');

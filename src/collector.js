@@ -2,9 +2,10 @@ import { epoch } from './metrics.js';
 import { RouterDecoder, remoteScript, ssh } from './router.js';
 import { probe } from './probes.js';
 import { demoFrame, seedDemo } from './demo.js';
-import { routerReady } from './connection.js';
+import { firewallReady, routerReady } from './connection.js';
 import { lanAddress } from './config.js';
 import { dnsIdentity, lookup } from './dns.js';
+import { clientAddress, FirewallDecoder, pfCommands, pfIntervals, readFirewall } from './pfsense.js';
 
 const routerGroups=['radio','client','system','mesh','log'];
 const sources=[...routerGroups,'probe','dns'];
@@ -14,10 +15,14 @@ export class Collector {
     this.store=store;
     this.log=log;
     this.decoder=new RouterDecoder(config);
+    this.firewallDecoder=new FirewallDecoder();
+    this.firewallController=new AbortController();
+    this.firewallNext={};
     this.controller=new AbortController();
     this.next={};
     this.tasks=new Set();
     this.routerBusy=false;
+    this.firewallBusy=false;
     this.probeBusy=false;
     this.dnsBusy=false;
     this.heartbeat=epoch();
@@ -88,8 +93,9 @@ export class Collector {
     const ts=epoch();
     const resolver=this.config.dnsServer;
     const cached=this.store.dnsNames(resolver);
+    const arp=this.store.firewallArp(this.config.firewall.host,ts);
     const needed=this.store.latestDevices().flatMap(row=>{
-      const address=row.meta.ip?.trim();
+      const {ip:address}=clientAddress(row,arp);
       if (!lanAddress(address) || ts-row.ts>Math.max(300,2.5*this.config.intervals.client/1000)) return [];
       const result=cached.get(dnsIdentity(row.subject,address));
       if (result && ts-result.checked<(result.hostname?3600:300)) return [];
@@ -106,6 +112,7 @@ export class Collector {
   start() {
     const now=Date.now();
     for (const key of sources) this.next[key]=now;
+    for (const key of Object.keys(pfIntervals)) this.firewallNext[key]=now;
     if (this.config.mode==='demo') seedDemo(this.store,this.config,epoch());
     this.maintainAt=now+5000;
     const schedule=(keys,time)=>{
@@ -133,6 +140,14 @@ export class Collector {
         this.dnsBusy=true;
         this.track(this.runDns().finally(()=>{this.dnsBusy=false;}));
       }
+      if (this.config.mode==='live' && !this.firewallBusy && firewallReady(this.config)) {
+        const due=Object.keys(pfIntervals).filter(key=>this.firewallNext[key]<=now);
+        if (due.length) {
+          for (const key of due) this.firewallNext[key]=now+pfIntervals[key];
+          this.firewallBusy=true;
+          this.track(this.runFirewall(due).finally(()=>{this.firewallBusy=false;}));
+        }
+      }
       if (this.maintainAt<=now) {
         this.maintainAt=now+300000;
         try {this.store.maintain(this.config);} catch (error) {this.log.error(`Database maintenance: ${error.message}`);}
@@ -147,7 +162,53 @@ export class Collector {
     this.decoder=new RouterDecoder(this.config);
     const now=Date.now();
     for (const key of sources) this.next[key]=now;
-    this.store.db.exec('DELETE FROM collection');
+    this.store.db.exec("DELETE FROM collection WHERE source NOT LIKE 'pf:%'");
+  }
+  reconfigureFirewall() {
+    this.firewallController.abort();
+    this.firewallController=new AbortController();
+    this.firewallDecoder=new FirewallDecoder();
+    for (const key of Object.keys(pfIntervals)) this.firewallNext[key]=Date.now();
+    this.store.db.exec("DELETE FROM collection WHERE source LIKE 'pf:%'; DELETE FROM firewall_arp");
+  }
+  async runFirewall(groups) {
+    const signal=this.firewallController.signal;
+    const firewall=this.config.firewall;
+    const ts=epoch();
+    let results;
+    try {
+      results=await readFirewall(firewall,groups,signal);
+    } catch(error) {
+      if (!signal.aborted) this.status('pf:ssh',ts,error.message);
+      return;
+    }
+    if (signal.aborted) return;
+    const {samples,events,arp,failures}=this.firewallDecoder.decode(results,firewall,ts);
+    this.store.record(samples,events);
+    if (arp) this.store.saveFirewallArp(firewall.host,arp,ts);
+    this.status('pf:ssh',ts);
+    for (const key of results.keys()) this.status('pf:'+key,ts,failures[key]);
+  }
+  async firewallDiagnostics(capture) {
+    if (this.firewallDiagnosticsBusy) return {error:'A pfSense diagnostic check is already running.'};
+    this.firewallDiagnosticsBusy=true;
+    const signal=this.firewallController.signal;
+    try {
+      const firewall=this.config.firewall;
+      const results=await readFirewall(firewall,['fast','arp','detail','capture'],signal);
+      const ts=epoch();
+      const {failures}=new FirewallDecoder().decode(results,firewall,ts);
+      if (capture && this.config.rawLimit) {
+        const payload=Array.from(results,([key,{value}])=>
+          pfCommands[key][1]+'\n'+[failures[key],value].filter(Boolean).join('\n')).join('\n\n');
+        this.store.record([],[],{ts,source:'pfSense',payload:Buffer.from(payload).subarray(0,this.config.rawLimit).toString('utf8')});
+      }
+      return {checks:Array.from(results.keys(),key=>[pfCommands[key][1],failures[key] ?? '']),stored:capture && this.config.rawLimit>0};
+    } catch(error) {
+      return {error:signal.aborted?'The pfSense connection changed during the check.':error.message};
+    } finally {
+      this.firewallDiagnosticsBusy=false;
+    }
   }
   refreshProbes() {
     this.next.probe=Date.now();
@@ -155,6 +216,7 @@ export class Collector {
   async stop() {
     clearInterval(this.timer);
     this.controller.abort();
+    this.firewallController.abort();
     await Promise.allSettled([...this.tasks]);
   }
 }
