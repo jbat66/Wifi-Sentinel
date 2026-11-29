@@ -116,6 +116,15 @@ jobs:
               ssh-keygen -y -f "$key" >/dev/null
             done
           '
+          ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$container")
+          docker exec -i -e "SMOKE_PROBE_IP=$ip" "$container" node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { probe } from './src/probes.js';
+          const result=await probe({host:process.env.SMOKE_PROBE_IP,method:'icmp'},new AbortController().signal);
+          assert.equal(result.values.success,1,result.detail);
+          assert.equal(result.values.loss,0);
+          assert.ok(Number.isFinite(result.values.latency));
+          NODE
       - name: Publish GitHub release and image archive
         env:
           GH_TOKEN: ${{ github.token }}

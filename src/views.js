@@ -86,10 +86,11 @@ ${setup?'<label>Confirm password<input type="password" name="confirm" autocomple
 <button class="primary">${title}</button></form>
 <div class="account-version">${h(ctx.version)}</div></main></body></html>`;
 }
-function probeFields(index,probe={}) {
+function probeFields(index,probe={},result) {
   const name=key=>`probe_${index}_${key}`;
   const input=(key,label,attrs='')=>`<label>${label}<input name="${name(key)}" value="${h(probe[key])}" ${attrs}></label>`;
   return `<fieldset class="probe-row"><legend>${h(probe.label || 'Probe')}</legend>
+${result?`<p class="probe-result">${pill(result.status,result.tone)} <span>${h(result.detail)}</span></p>`:''}
 <div class="settings-fields">${input('label','Label','maxlength="60"')}${input('host','IP address','placeholder="192.168.1.10" maxlength="15"')}
 <label>Method<select name="${name('method')}">${['icmp','tcp','http','https','rtsp'].map(m=>option(m,m.toUpperCase(),probe.method ?? 'icmp')).join('')}</select></label>
 <label>Connection<select name="${name('group')}">${['other','wired','wireless'].map(g=>option(g,g[0].toUpperCase()+g.slice(1),probe.group ?? 'other')).join('')}</select></label>
@@ -104,6 +105,7 @@ export function settingsPage(ctx,error='',saved=false,fields) {
   const field=(key,value)=>h(fields?.get(key) ?? value);
   const configured=routerReady(ctx.config);
   let probes=ctx.config.probes;
+  const results=probeResults(ctx);
   if (fields) {
     const indexes=[...new Set([...fields.keys()].map(k=>/^probe_(\d{1,3})_label$/.exec(k)?.[1]).filter(Boolean))].slice(0,40);
     probes=indexes.map(index=>Object.fromEntries(['label','host','method','group','port','path','mac','enabled'].map(key=>[
@@ -127,7 +129,7 @@ ${error?`<p class="form-message" role="alert">${h(error)} Private key fields are
 <section><div class="section-line"><h2>Optional probes</h2><button type="button" data-add-probe>Add probe</button></div>
 <p class="muted">Probe private IPv4 addresses. ICMP needs no port. TCP needs a port. HTTP(S) and RTSP can use their default ports.</p>
 <p class="muted" data-probes-empty${probes.length?' hidden':''}>No probes configured.</p>
-<div data-probes class="stack">${probes.map((r,i)=>probeFields(i,r)).join('')}</div>
+<div data-probes class="stack">${probes.map((r,i)=>probeFields(i,r,fields?undefined:results.get(r.label))).join('')}</div>
 <template data-probe-template>${probeFields('__INDEX__')}</template></section>
 <div class="dialog-actions"><button class="primary">Save settings</button></div></form>
 <form action="/logout" method="post" class="sign-out">${token(ctx)}<span>Signed in as ${h(ctx.session?.username)}</span><button type="submit">Sign out</button></form>
@@ -272,6 +274,38 @@ function meshOverview(ctx,now) {
         `${fmt(traffic.values.txMbps,'Mbps',3)} / ${fmt(traffic.values.rxMbps,'Mbps',3)}`):'—'];
   }));
 }
+function probeResults(ctx,now=epoch()) {
+  const samples=ctx.store.recent('probe');
+  const byLabel=new Map(samples.map(row=>[row.subject,row]));
+  const targets=ctx.config.mode==='demo'
+    ? samples.map(row=>({label:row.subject,...row.meta,enabled:true,simulated:true})) : ctx.config.probes;
+  return new Map(targets.map(target=>{
+    const sample=byLabel.get(target.label);
+    const matches=sample && (target.simulated || (sample.meta.host===target.host && sample.meta.method===target.method
+      && (sample.meta.port===undefined || sample.meta.port===target.port)
+      && (sample.meta.path===undefined || sample.meta.path===target.path)));
+    const row=target.enabled && matches ? sample : undefined;
+    let status='Waiting',tone='neutral',detail='Waiting for the first check.';
+    if (!target.enabled) {status='Disabled';detail='This probe is turned off.';}
+    else if (row) {
+      detail=row.meta.detail ?? 'No detail available.';
+      if (now-row.ts>freshAge(ctx,'probe')) {status='Stale';tone='warn';}
+      else if (row.values.success===undefined) {status='Unavailable';tone='warn';}
+      else if (row.values.success===0) {status='Failed';tone='warn';}
+      else if (row.values.loss>0 && row.values.loss>=ctx.config.thresholds.loss) {status='Packet loss';tone='warn';}
+      else {status='Responding';tone='good';}
+    }
+    return [target.label,{target,row,status,tone,detail}];
+  }));
+}
+function activeProbes(ctx,results) {
+  if (!results.length) return empty('No probes configured.');
+  return table(['Probe','Result','Last checked','Latency','Loss'],results.map(({target,row,status,tone,detail})=>[
+    `${row?link(query('/history',{kind:'probe',subject:target.label,metric:row.values.latency!==undefined?'latency':target.method==='icmp'?'loss':'success'}),target.label):h(target.label)}<span class="cell-sub">${h([target.host,target.method?.toUpperCase(),target.group].filter(Boolean).join(' · '))}</span>`,
+    `${pill(status,tone)}<span class="cell-sub">${h(detail)}</span>`,h(row?stamp(row.ts,ctx.config.zone):'—'),
+    h(fmt(row?.values.latency,'ms')),h(fmt(row?.values.loss,'%')),
+  ]));
+}
 export function dashboard(ctx) {
   const now=epoch(), start=now-3600;
   const list=observations(ctx.store,ctx.config,now);
@@ -279,8 +313,9 @@ export function dashboard(ctx) {
   const clients=ctx.store.latestDevices().filter(row=>row.ts>=now-freshAge(ctx,'client',100));
   const weak=clients.filter(row=>row.values.rssi<=ctx.config.thresholds.weak);
   const hot=clients.filter(row=>row.values.retry>=ctx.config.thresholds.retry);
-  const loss=ctx.store.recent('probe',now-freshAge(ctx,'probe')).filter(row=>row.values.loss>=ctx.config.thresholds.loss
-    || row.values.success===0);
+  const probes=[...probeResults(ctx,now).values()];
+  const needsAttention=probes.filter(probe=>probe.tone==='warn').length;
+  const waiting=probes.filter(probe=>probe.status==='Waiting').length;
   const active=ctx.store.incidents().filter(i=>i.end===null);
   const system=ctx.store.recent('system',now-freshAge(ctx,'system'))[0];
   const notes=list.filter(o=>o.level!=='Observed event' || o.title==='AiMesh telemetry gap');
@@ -297,8 +332,8 @@ ${ctx.config.mode==='live'&&!routerReady(ctx.config)?`<section class="notice set
 <div class="stats">${stat('Network health',overall,active.length?`${active.length} open incident${active.length===1?'':'s'}`:'No open incidents',
   overall==='Needs attention'?'warn-text':'')}${stat('Connected clients',clients.length||freshness('client',ctx).ok?String(clients.length):'—',
   `${weak.length} weak signal · ${hot.length} elevated retries`)}${stat('Router resources',fmt(system?.values.cpu,'%'),
-  `CPU · ${fmt(system?.values.memory,'%')} memory`)}${stat('Probes needing attention',loss.length||ctx.store.recent('probe').length?String(loss.length):'—',
-  ctx.store.recent('probe').length?'Latest probe results':'No probes configured')}</div>
+  `CPU · ${fmt(system?.values.memory,'%')} memory`)}${stat('Probes needing attention',probes.some(probe=>probe.row)?String(needsAttention):'—',
+  waiting?`${waiting} waiting for first check`:probes.length?'Latest probe results':'No probes configured',needsAttention?'warn-text':'')}</div>
 <div class="dashboard-grid">
 ${section('Wi-Fi radios',`<div class="radio-grid">${['2.4 GHz','5 GHz'].map(b=>radioTile(ctx,b,radioLatest(ctx,b),list)).join('')}</div>
 <div class="section-line"><h3>Channel busy</h3>${link('/history','View history','text-link')}</div>
@@ -309,6 +344,7 @@ ${section('Clients to check',affected.length?table(['Device','AP and band','RSSI
   link(detailUrl(row.subject),devices.get(row.subject)?.name || row.meta.name || row.subject),
   h(`${row.meta.apName||row.ap} · ${row.band}`),h(fmt(row.values.rssi,'dBm')),h(fmt(row.values.retry,'',2)),
 ])):empty('No current client readings crossed the signal or retry threshold.'))}
+${section('Active probes',activeProbes(ctx,probes),'span-two')}
 ${section('Recent observations',observationCards(list.slice(0,6)),'span-two')}
 ${section('Recent connection and driver events',showEvents(ctx,latestEvents))}
 ${section('Data collection',`<p class="muted">Last successful sample ${h(goodDate?stamp(goodDate,ctx.config.zone):'—')}</p>

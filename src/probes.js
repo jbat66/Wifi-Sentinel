@@ -7,27 +7,44 @@ import { performance } from 'node:perf_hooks';
 export function parsePing(stdout, windows = false) {
   const rtts = [...stdout.matchAll(/time([=<])\s*([\d.]+)\s*ms/gi)].map(match =>
     match[1]==='<' ? Number(match[2])/2 : Number(match[2]));
-  const lost = Number(stdout.match(windows ? /\((\d+)% loss\)/i : /([\d.]+)% packet loss/i)?.[1]);
+  let lost = Number(stdout.match(windows ? /\((\d+)% loss\)/i : /([\d.]+)% packet loss/i)?.[1]);
   if (!Number.isFinite(lost)) return undefined;
+  // Windows can count ICMP error packets from an intermediate hop as received.
+  const sent=Number(stdout.match(/\bSent\s*=\s*(\d+)/i)?.[1]);
+  if (windows && sent>0 && /unreachable|general failure|TTL expired/i.test(stdout)) {
+    lost=Math.max(lost,Math.round(10000*(sent-rtts.length)/sent)/100);
+  }
   const mean=rtts.length ? rtts.reduce((a,b)=>a+b,0)/rtts.length : undefined;
   const variation=rtts.length>1 ? Math.sqrt(rtts.reduce((a,b)=>a+(b-mean)**2,0)/rtts.length) : undefined;
   return {success:lost<100 ? 1 : 0,loss:lost,latency:mean,variation};
+}
+export function pingResult(error,stdout='',stderr='',windows=false) {
+  const output=`${stdout}\n${stderr}`;
+  const values=parsePing(stdout,windows);
+  const unreachable=/destination.*unreachable|time to live exceeded|TTL expired/i.test(output);
+  if (values) return {values,detail:values.success?'ICMP replies received':unreachable?'Destination unreachable':'No ICMP replies received'};
+  if (error?.code==='ENOENT') return {values:{},detail:'Ping executable unavailable'};
+  if (/operation not permitted|permission denied|cap_net_raw/i.test(output) || error?.code==='EACCES') {
+    return {values:{},detail:'Container could not open an ICMP socket (permission denied)'};
+  }
+  if (/network is unreachable|no route to host|unable to contact IP driver/i.test(output)) {
+    return {values:{},detail:'Local network or route to the target is unavailable'};
+  }
+  if (error?.code==='ABORT_ERR') return {values:{},detail:'Ping timed out before reporting a result'};
+  return {values:{},detail:'Ping did not report a usable result'};
 }
 const elapsed = started => Math.round((performance.now()-started)*10)/10;
 const failed = detail => ({values:{success:0},detail});
 
 export function probe(target, stop) {
-  const signal=AbortSignal.any([stop,AbortSignal.timeout(4300)]);
+  const signal=AbortSignal.any([stop,AbortSignal.timeout(target.method==='icmp'?6000:4300)]);
   const started=performance.now();
   if (target.method==='icmp') {
     const windows=process.platform==='win32';
     const args=windows?['-n','3','-w','900',target.host]:['-n','-c','3','-W','1','-w','4',target.host];
     return new Promise(resolve => {
-      execFile('ping',args,{signal,windowsHide:true,env:{...process.env,LC_ALL:'C'},maxBuffer:32000},(err,stdout) => {
-        const values=parsePing(stdout,windows);
-        if (values) resolve({values,detail:values.success?'ICMP replies received':'No ICMP replies received'});
-        else resolve({values:{},detail:err?.code==='ENOENT'?'Ping executable unavailable':'ICMP measurement unavailable or interrupted'});
-      });
+      execFile('ping',args,{signal,windowsHide:true,env:{...process.env,LC_ALL:'C'},maxBuffer:32000},
+        (error,stdout,stderr)=>resolve(pingResult(error,stdout,stderr,windows)));
     });
   }
   if (target.method==='http' || target.method==='https') {

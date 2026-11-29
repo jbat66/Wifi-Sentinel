@@ -64,15 +64,17 @@ export class Collector {
     const targets=this.config.probes.filter(p=>p.enabled);
     if (!targets.length) return;
     const signal=this.controller.signal;
+    let unavailable=0;
     for (let i=0;i<targets.length && !signal.aborted;i+=6) {
       const chunk=await Promise.all(targets.slice(i,i+6).map(async target=>{
         const {values,detail}=await probe(target,signal);
         return {ts:epoch(),kind:'probe',subject:target.label,values,
-          meta:{group:target.group,method:target.method,mac:target.mac,detail,host:target.host}};
+          meta:{group:target.group,method:target.method,mac:target.mac,detail,host:target.host,port:target.port,path:target.path}};
       }));
       if (!signal.aborted) this.store.record(chunk);
+      unavailable+=chunk.filter(row=>row.values.success===undefined).length;
     }
-    if (!signal.aborted) this.status('probe',ts);
+    if (!signal.aborted) this.status('probe',ts,unavailable?`${unavailable} of ${targets.length} probes could not produce a measurement. See Active probes.`:'');
   }
   start() {
     const now=Date.now();

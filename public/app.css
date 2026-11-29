@@ -137,6 +137,7 @@ legend{font-weight:650;color:#314d43;font-size:.92rem}
 .key-fields textarea{font-family:ui-monospace,monospace;font-size:.88rem}
 .probe-row{padding:.7rem;background:var(--paper)}
 .probe-actions{margin-top:.65rem}
+.probe-result{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;margin:0 0 .55rem;color:var(--muted);font-size:.87rem}
 .dialog-actions{display:flex;justify-content:flex-end;padding:.7rem 0;border-top:1px solid var(--line);margin-top:.35rem}
 .sign-out{color:var(--muted);font-size:.9rem}
 footer{margin:.95rem 0 0;padding:.75rem 0 0;color:var(--muted);border-top:1px solid var(--line);font-size:.83rem;display:flex;justify-content:space-between}

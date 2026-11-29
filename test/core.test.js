@@ -6,7 +6,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { Store } from '../src/store.js';
 import { settings } from '../src/config.js';
 import { RouterDecoder,radioFields,stationFields,remoteScript } from '../src/router.js';
-import { parsePing } from '../src/probes.js';
+import { parsePing, pingResult } from '../src/probes.js';
 import { readTime,timeField } from '../src/time.js';
 import { start } from '../src/main.js';
 import { epoch } from '../src/metrics.js';
@@ -174,6 +174,16 @@ test('reads ICMP loss and distinguishes missing measurements',()=>{
   assert.equal(values.latency,10);
   assert.equal(values.variation,2);
   assert.equal(parsePing('Permission denied'),undefined);
+  const restricted=pingResult({code:2},'','ping: socket: Operation not permitted');
+  assert.deepEqual(restricted.values,{});
+  assert.match(restricted.detail,/ICMP socket.*permission denied/);
+  const blocked=pingResult({code:1},'3 packets transmitted, 0 received, 100% packet loss');
+  assert.equal(blocked.values.loss,100);
+  assert.equal(blocked.detail,'No ICMP replies received');
+  const unreachable=pingResult(undefined,'Reply from 192.168.1.2: Destination host unreachable.\nPackets: Sent = 3, Received = 3, Lost = 0 (0% loss)','',true);
+  assert.equal(unreachable.values.success,0);
+  assert.equal(unreachable.values.loss,100);
+  assert.equal(unreachable.detail,'Destination unreachable');
 });
 test('offset-preserving times handle both occurrences of a daylight saving fold',()=>{
   const earlier=readTime('2026-11-01T01:30:00-06:00');
@@ -297,6 +307,15 @@ test('clean live setup, settings and probes persist, logout invalidates the sess
     assert.match(await client.page('/settings'),/Gateway/);
     assert.equal(app.ctx.config.probes[0].enabled,false);
     assert.equal(app.ctx.config.router.port,2222);
+    app.ctx.config.probes[0].enabled=true;
+    app.ctx.store.record([{ts:epoch(),kind:'probe',subject:'Gateway',values:{},
+      meta:{host:'192.168.1.1',method:'icmp',group:'wired',detail:'Container could not open an ICMP socket (permission denied)'}}]);
+    const results=await client.page('/');
+    assert.match(results,/Active probes/);
+    assert.match(results,/Gateway/);
+    assert.match(results,/Unavailable/);
+    assert.match(results,/ICMP socket \(permission denied\)/);
+    assert.match(await client.page('/settings'),/ICMP socket \(permission denied\)/);
   } finally {
     await app.stop();
     await rm(dir,{recursive:true,force:true});
