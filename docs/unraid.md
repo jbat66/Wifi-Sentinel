@@ -2,30 +2,29 @@
 
 ## Install from the Docker tab
 
-Use the [Unraid template](../unraid/my-WiFi-Sentinel.xml) if you want to manage the container from the Unraid Docker tab. The template uses the local `wifi-sentinel:local` image. In Thor’s terminal, clone the source and build it once. For an existing checkout, update it with `git pull --ff-only` and run the build from that checkout.
+The [Unraid template](../unraid/my-WiFi-Sentinel.xml) pulls the prebuilt image `ghcr.io/jbat66/wifi-sentinel:latest`. Copy the template to the USB boot device's user template directory, or run these commands in the Unraid terminal.
 
 ```sh
-git clone https://github.com/jbat66/Wifi-Sentinel.git
-cd Wifi-Sentinel
-docker build -t wifi-sentinel:local .
 mkdir -p /boot/config/plugins/dockerMan/templates-user
-install -m 0644 unraid/my-WiFi-Sentinel.xml /boot/config/plugins/dockerMan/templates-user/my-WiFi-Sentinel.xml
+curl -fL https://raw.githubusercontent.com/jbat66/Wifi-Sentinel/main/unraid/my-WiFi-Sentinel.xml \
+  -o /boot/config/plugins/dockerMan/templates-user/my-WiFi-Sentinel.xml
 ```
 
 Before clicking Apply, prepare the [appdata directory](#prepare-the-host) and [credential files](#add-credentials) below. For the template, skip `.env` and Compose commands. The container uses UID/GID `1000:1000` by default. Put `config.json` in appdata and keep the router key, verified `known_hosts`, and dashboard password in the separate credential directory.
 
 In the WebGUI, choose **Docker → Add Container → User templates → WiFi-Sentinel**. Review the two path mappings and the dashboard port, then select **Apply**. Open **WebUI** from the container menu and sign in as `sentinel` with the password from `web_password`. The template uses bridge networking and exposes the selected dashboard port on Thor. Keep it reachable only from trusted networks.
 
-To update a template-managed container, pull the source changes, rebuild `wifi-sentinel:local`, then use **Edit → Apply** in the Docker tab to recreate the container from the rebuilt image. This retains data on the appdata mount.
+If you already saved the earlier template, edit **Repository** in Unraid and set it to `ghcr.io/jbat66/wifi-sentinel:latest`. Keep your chosen host port and both path mappings, then click **Apply**. For later updates, use the Docker tab’s update controls. Appdata stays on Thor.
 
 ## Prepare the host
 
-In the Unraid terminal, run these commands from the source checkout. Use a writable appdata location backed by local disks for SQLite and keep the secret directory outside the source checkout. A cache-pool appdata path is fine. Avoid an SMB/NFS mount inside the container.
+In the Unraid terminal, create the appdata and credential directories. Use a writable appdata location backed by local disks for SQLite. A cache-pool appdata path is fine. Avoid an SMB/NFS mount inside the container.
 
 ```sh
 mkdir -p /mnt/user/appdata/wifi-sentinel /mnt/user/appdata/wifi-sentinel-secrets
 if [ ! -e /mnt/user/appdata/wifi-sentinel/config.json ]; then
-  cp config.example.json /mnt/user/appdata/wifi-sentinel/config.json
+  curl -fL https://raw.githubusercontent.com/jbat66/Wifi-Sentinel/main/config.example.json \
+    -o /mnt/user/appdata/wifi-sentinel/config.json
 fi
 ```
 
@@ -33,7 +32,7 @@ Edit the copy of `config.json` to match the router. Leave the SSH identity and `
 
 ## Add credentials
 
-Place these three files into the `SSH_DIR` from `.env`. The Compose service mounts that directory read-only.
+Place these three files in the credentials directory from the template (`/mnt/user/appdata/wifi-sentinel-secrets` by default), or the `SSH_DIR` from `.env` if using Compose. The container mounts the directory read-only.
 
 | Host filename | Contents |
 | --- | --- |
@@ -64,7 +63,8 @@ After reviewing `.env`, run these commands.
 
 ```sh
 docker compose config --quiet
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 docker compose ps
 docker compose logs -n 80 sentinel
 ```
@@ -73,7 +73,7 @@ Open the published address, such as `http://<Thor-LAN-IP>:8080`, and sign in. If
 
 If a Docker network policy disallows the `ping_group_range` sysctl, remove that Compose setting and check whether the container can use an unprivileged ping socket. Otherwise use TCP or HTTP(S) probes. App, collector and database continue to run if a probe is unavailable.
 
-For an offline installation, build `wifi-sentinel:local` on a connected Docker host of the same architecture, transfer an image archive made with `docker save`, load it on Thor, and start Compose with `docker compose up -d --no-build`. The app uses private network targets at runtime. To update a connected deployment, use `git pull --ff-only` and `docker compose up -d --build`.
+For an offline installation, pull the published image on a connected Docker host of the same architecture, transfer an image archive made with `docker save`, and use `docker load` on Thor before applying the template. For a connected Compose deployment, update with `docker compose pull` and `docker compose up -d`.
 
 ## Restore
 

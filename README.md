@@ -45,10 +45,11 @@ Thresholds, intervals, retention, and incident context windows are configurable.
 
 WiFi Sentinel follows [PrintWatcher’s version and tag convention](https://github.com/jbat66/PrintWatcher#unraid). The [VERSION](VERSION) file records `vYYYY.MM.DD.I`. Use the date in `America/Denver`, start the release index `I` at `1` each day, and increment it for each release on that date.
 
-Update `VERSION` with the release changes and commit them. Create a matching annotated tag on that commit and push it with `main`. The tag workflow checks that the tag is annotated and matches `VERSION`, runs the tests, and publishes a [GitHub release](https://github.com/jbat66/Wifi-Sentinel/releases).
+Update `VERSION` with the release changes and commit them. Create a matching annotated tag on that commit. The release workflow verifies the tag, runs the tests, smoke-tests the Docker image, and publishes a versioned image, `latest` for the current version on `main`, and a [GitHub release](https://github.com/jbat66/Wifi-Sentinel/releases). If the tag push does not start the workflow, run **Release** from the Actions tab with the existing tag.
 
 ```sh
 version=$(cat VERSION)
 git tag -a "$version" -m "Release $version"
-git push --atomic origin main "refs/tags/$version"
+git push origin main
+git push origin "refs/tags/$version"
 ```

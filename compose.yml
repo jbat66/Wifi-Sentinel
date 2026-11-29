@@ -1,7 +1,6 @@
 services:
   sentinel:
-    build: .
-    image: wifi-sentinel:local
+    image: ghcr.io/jbat66/wifi-sentinel:latest
     restart: unless-stopped
     init: true
     user: "${PUID:-1000}:${PGID:-1000}"
