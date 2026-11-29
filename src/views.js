@@ -34,6 +34,7 @@ const top=(title,description,action='')=>`<header class="page-head"><div><h1>${h
 const query=(path,params)=>`${path}?${new URLSearchParams(Object.entries(params).filter(([,value])=>value!=='' && value!==undefined && value!==null))}`;
 const probeHistoryFilters=params=>Object.fromEntries(['metric','range','from','to','ap','band'].map(key=>[key,params.get(key)]));
 const probeEditUrl=(subject,params)=>query('/probes/edit',{subject,...probeHistoryFilters(params)});
+const probeDeleteUrl=(subject,params)=>query('/probes/delete',{subject,...(params?probeHistoryFilters(params):{})});
 export const probeHistoryUrl=(subject,params,saved)=>query('/history',
   {kind:'probe',subject,...probeHistoryFilters(params),saved:saved?'yes':undefined});
 const detailUrl=mac=>`/clients/${encodeURIComponent(mac)}`;
@@ -73,7 +74,8 @@ export function layout(ctx,title,tab,content) {
   return `${documentHead(title)}
 <body><aside class="rail"><a href="/" class="brand"><img src="/icon-192.png" alt="" width="37" height="37"><strong>WiFi Sentinel</strong></a>
 <nav aria-label="Main navigation">${nav.map(([key,name,path])=>`<a href="${path}"${tab===key?' aria-current="page"':''}>${symbol(key)}${h(name)}</a>`).join('')}</nav>
-<div class="rail-foot"><a href="/settings" class="settings-link"${tab==='settings'?' aria-current="page"':''}>${symbol('gear')}Settings</a>
+<div class="rail-foot"><div class="rail-actions"><a href="/settings" class="settings-link"${tab==='settings'?' aria-current="page"':''}>${symbol('gear')}Settings</a>
+<form action="/logout" method="post">${token(ctx)}<button class="rail-sign-out" type="submit">Sign out</button></form></div>
 <div class="rail-status">${pill(status.label,status.tone)}<span>${h(ctx.config.zone.replaceAll('_',' '))}</span><span>${h(ctx.version)}</span></div></div></aside>
 <main class="main">${content}<footer>WiFi Sentinel <span>${h(status.label)}</span></footer></main>
 <div class="chart-tooltip" hidden role="status"></div></body></html>`;
@@ -145,7 +147,6 @@ ${error?`<p class="form-message" role="alert">${h(error)} Private key fields are
 <div data-probes class="stack">${probes.map((r,i)=>probeFields(i,r,fields?undefined:results.get(r.label))).join('')}</div>
 <template data-probe-template>${probeFields('__INDEX__')}</template></section>
 <div class="dialog-actions"><button class="primary">Save settings</button></div></form>
-<form action="/logout" method="post" class="sign-out">${token(ctx)}<span>Signed in as ${h(ctx.session?.username)}</span><button type="submit">Sign out</button></form>
 </dialog>`);
 }
 function table(headers,rows,attribute='') {
@@ -240,12 +241,17 @@ const rangeLabels={'15m':'Last 15 minutes','1h':'Last hour','6h':'Last 6 hours',
 const rangeInputs=(ctx,range)=>`<label>Time range<select name="range">${Object.entries(rangeLabels).map(([id,l])=>option(id,l,range.range)).join('')}</select></label>
   <label class="custom-time">From <input name="from" value="${h(timeField(range.from,ctx.config.zone))}" maxlength="28"></label>
   <label class="custom-time">To <input name="to" value="${h(timeField(range.to,ctx.config.zone))}" maxlength="28"></label>`;
-function observationCards(ctx,list) {
+function observationCards(ctx,list,management) {
   return list.length?`<div class="observations">${list.map(o=>`<article class="observation">
-    <div class="eyebrow">${h(o.level)} · ${h(o.confidence)}</div>
+    <div class="eyebrow">${h(o.level)} · ${h(o.confidence)}${management?.ignored.has(o.id)?' · Ignored':''}</div>
     ${Number.isFinite(o.ts)?`<time class="observation-time" datetime="${new Date(o.ts*1000).toISOString()}">${h(stamp(o.ts,ctx.config.zone))}</time>`:''}
     <h3>${o.kind==='client' && o.subject?link(detailUrl(o.subject),o.title):h(o.title)}</h3>
-    <p>${h(o.evidence)}</p><p class="recommendation">${h(o.action)}</p></article>`).join('')}</div>`
+    <p>${h(o.evidence)}</p><p class="recommendation">${h(o.action)}</p>
+    ${management?`<form method="post" action="/observations/visibility">${token(ctx)}
+      <input type="hidden" name="observation" value="${h(o.id)}">
+      ${management.showIgnored?'<input type="hidden" name="show" value="ignored">':''}
+      <button name="action" value="${management.ignored.has(o.id)?'restore':'ignore'}">${management.ignored.has(o.id)?'Restore':'Ignore'}</button></form>`:''}
+    </article>`).join('')}</div>`
     :empty('No sustained conditions crossed the configured thresholds in this window.');
 }
 function showEvents(ctx,events) {
@@ -319,32 +325,59 @@ function probeResults(ctx,now=epoch()) {
     return [target.label,{target,row,status,tone,detail}];
   }));
 }
-function activeProbes(ctx,results) {
+function activeProbes(ctx,results,manage=false) {
   if (!results.length) return empty('No probes configured.');
-  return table(['Probe','Result','Last checked','Latency','Loss'],results.map(({target,row,status,tone,detail})=>[
+  return table(['Probe','Result','Last checked','Latency','Loss',...(manage?['Actions']:[])],results.map(({target,row,status,tone,detail})=>[
     `${link(query('/history',{kind:'probe',subject:target.label,metric:!row || row.values.latency!==undefined?'latency':target.method==='icmp'?'loss':'success'}),target.label)}<span class="cell-sub">${h([target.host,target.method?.toUpperCase(),target.group].filter(Boolean).join(' · '))}</span>`,
     `${pill(status,tone)}<span class="cell-sub">${h(detail)}</span>`,h(row?stamp(row.ts,ctx.config.zone):'—'),
     h(fmt(row?.values.latency,'ms')),h(fmt(row?.values.loss,'%')),
+    ...(manage?[target.simulated?'—':`<a class="button" href="${h(probeDeleteUrl(target.label))}" aria-label="Delete probe ${h(target.label)}">Delete</a>`]:[]),
   ]));
 }
 export function probes(ctx,params) {
   const rows=[...probeResults(ctx).values()];
   return layout(ctx,'Probes','probes',`${top('Probes','Review configured checks and their latest results.',
-    link('/settings#optional-probes','Manage probes','button'))}
+    link('/probes/add','Add probe','button'))}
 ${params.get('saved')==='yes'?'<p class="notice" role="status">Probe added.</p>':''}
-${section('All probes',activeProbes(ctx,rows))}`);
+${params.get('deleted')==='yes'?'<p class="notice" role="status">Probe deleted.</p>':''}
+${section('All probes',activeProbes(ctx,rows,true))}`);
+}
+function probeForm(ctx,action,draft,error,mode,hint='') {
+  return section('Probe settings',`${error?`<p class="form-message" role="alert">${h(error)}</p>`:''}
+${hint?`<p class="muted">${h(hint)}</p>`:''}
+<form method="post" action="${h(action)}" class="stack">${token(ctx)}
+${probeFields(0,draft,undefined,mode)}<button class="primary">Save probe</button></form>`);
+}
+export function addProbePage(ctx,error='',fields) {
+  const draft=fields?probeDraft(fields,0):{};
+  return layout(ctx,'Add probe','probes',`${top('Add probe','Set up a check for a private IPv4 address.',
+    link('/probes','Back to probes','button'))}
+${probeForm(ctx,'/probes/add',draft,error,'add')}`);
 }
 export function editProbePage(ctx,target,params,error='',fields) {
   const draft=fields?probeDraft(fields,0):target;
   return layout(ctx,'Edit probe','probes',`${top('Edit probe',target.label,
-    link(probeHistoryUrl(target.label,params),'Back to history','button'))}
-${section('Probe settings',`${error?`<p class="form-message" role="alert">${h(error)}</p>`:''}
-<form method="post" action="${h(probeEditUrl(target.label,params))}" class="stack">${token(ctx)}
-${probeFields(0,draft,undefined,'edit')}<button class="primary">Save probe</button></form>`)}`);
+    `<div class="action-row">${link(probeHistoryUrl(target.label,params),'Back to history','button')}
+    ${link(probeDeleteUrl(target.label,params),'Delete probe','button danger')}</div>`)}
+${probeForm(ctx,probeEditUrl(target.label,params),draft,error,'edit')}`);
 }
-export function dashboard(ctx) {
+export function deleteProbePage(ctx,target,params) {
+  return layout(ctx,'Delete probe','probes',`${top('Delete probe',target.label)}
+${section('Confirm deletion',`<p>This stops future checks. Existing probe history is kept.</p>
+<form method="post" action="${h(probeDeleteUrl(target.label,params))}" class="action-row">${token(ctx)}
+<button class="danger">Delete probe</button>${link('/probes','Cancel','button')}</form>`)}`);
+}
+export function dashboard(ctx,params) {
   const now=epoch(), start=now-3600;
   const list=observations(ctx.store,ctx.config,now);
+  const ignored=ctx.store.ignoredObservations();
+  const showIgnored=params.get('show')==='ignored';
+  const visible=list.filter(o=>!ignored.has(o.id));
+  const cards=[...visible];
+  if (showIgnored) {
+    const recentById=new Map(list.map(o=>[o.id,o]));
+    cards.unshift(...Array.from(ignored.values(),o=>recentById.get(o.id) ?? o).slice(0,10));
+  }
   const fresh=freshness('radio',ctx,now);
   const clients=ctx.store.latestDevices().filter(row=>row.ts>=now-freshAge(ctx,'client',100));
   const weak=clients.filter(row=>row.values.rssi<=ctx.config.thresholds.weak);
@@ -354,8 +387,8 @@ export function dashboard(ctx) {
   const waiting=probes.filter(probe=>probe.status==='Waiting').length;
   const active=ctx.store.incidents().filter(i=>i.end===null);
   const system=ctx.store.recent('system',now-freshAge(ctx,'system'))[0];
-  const notes=list.filter(o=>o.level!=='Observed event' || o.title==='AiMesh telemetry gap');
-  const overall=!fresh.row?.succeeded?'Starting':!fresh.ok?'Data delayed':notes.length?'Needs attention':'No sustained alerts';
+  const alert=visible.some(o=>o.level!=='Observed event' || o.title==='AiMesh telemetry gap');
+  const overall=!fresh.row?.succeeded?'Starting':!fresh.ok?'Data delayed':alert?'Needs attention':'No sustained alerts';
   const data=getSeries(ctx,'radio','busy',start,now);
   const statuses=ctx.store.collection();
   const goodDate=statuses.reduce((latest,s)=>Math.max(latest,s.succeeded ?? 0),0);
@@ -367,7 +400,8 @@ export function dashboard(ctx) {
   return layout(ctx,'Network overview','overview',`${top('Network overview','Check Wi-Fi health and capture disruptions while they happen.',report(ctx))}
 ${ctx.config.mode==='live'&&!routerReady(ctx.config)?`<section class="notice setup-notice"><div><strong>Router configuration needed</strong><p>Open Settings to add your router and SSH credentials before collection starts.</p></div>${link('/settings','Open settings','button')}</section>`:''}
 <div class="stats">${stat('Network health',overall,active.length?`${active.length} open incident${active.length===1?'':'s'}`:'No open incidents',
-  overall==='Needs attention'?'warn-text':'',overall==='Needs attention'?'#recent-observations':'')}${stat('Connected clients',clients.length||freshness('client',ctx).ok?String(clients.length):'—',
+  overall==='Needs attention'?'warn-text':overall==='No sustained alerts'?'good-text':'',
+  overall==='Needs attention'?'#recent-observations':'')}${stat('Connected clients',clients.length||freshness('client',ctx).ok?String(clients.length):'—',
   `${weak.length} weak signal · ${hot.length} elevated retries`)}${stat('Router resources',fmt(system?.values.cpu,'%'),
   `CPU · ${fmt(system?.values.memory,'%')} memory`)}${stat('Probes needing attention',probes.some(probe=>probe.row)?String(needsAttention):'—',
   waiting?`${waiting} waiting for first check`:probes.length?'Latest probe results':'No probes configured',needsAttention?'warn-text':'')}</div>
@@ -382,7 +416,9 @@ ${section('Clients to check',affected.length?table(['Device','AP and band','RSSI
   h(`${row.meta.apName||row.ap} · ${row.band}`),h(fmt(row.values.rssi,'dBm')),h(fmt(row.values.retry,'',2)),
 ])):empty('No current client readings crossed the signal or retry threshold.'))}
 ${section('Active probes',activeProbes(ctx,probes),'span-two')}
-${section('Recent observations',observationCards(ctx,list.slice(0,10)),'span-two','recent-observations')}
+${section('Recent observations',`<div class="action-row">${link(showIgnored?'/#recent-observations':'/?show=ignored#recent-observations',
+  showIgnored?'Hide ignored observations':'Show ignored observations','button')}</div>
+${observationCards(ctx,cards.slice(0,10),{ignored,showIgnored})}`,'span-two','recent-observations')}
 ${section('Recent connection and driver events',showEvents(ctx,latestEvents))}
 ${section('Data collection',`<p class="muted">Last successful sample ${h(goodDate?stamp(goodDate,ctx.config.zone):'—')}</p>
   ${statuses.length?table(['Source','Last successful','Status'],statuses.map(s=>[
@@ -415,14 +451,12 @@ export function clientProbePage(ctx,mac,error='',fields) {
   const draft=fields?probeDraft(fields,0):{label,host:lanAddress(address)?address:'',method:'icmp',group:'wireless'};
   const back=detailUrl(mac);
   return layout(ctx,'Add client probe','probes',`${top('Add client probe',name,link(back,'Back to client','button'))}
-${section('Probe settings',`${error?`<p class="form-message" role="alert">${h(error)}</p>`:''}
-${!draft.host?'<p class="muted">Enter the client’s private IPv4 address to add a probe.</p>':''}
-<form method="post" action="${back}/probe" class="stack">${token(ctx)}${probeFields(0,{...draft,mac},undefined,'client')}
-<button class="primary">Save probe</button></form>`)}`);
+${probeForm(ctx,`${back}/probe`,{...draft,mac},error,'client',draft.host?'':'Enter the client’s private IPv4 address to add a probe.')}`);
 }
 const clientSort={
   device:deviceLabel,hostname:r=>r.hostname,mac:r=>r.mac,manufacturer:r=>r.manufacturer,
   ap:r=>r.row?.meta.apName || r.row?.ap,band:r=>r.row?.band,last:r=>r.lastSeen,
+  signal:r=>r.row?.values.rssi,tx:r=>r.row?.values.txRate,rx:r=>r.row?.values.rxRate,
 };
 const collation=new Intl.Collator('en-US',{numeric:true,sensitivity:'base'});
 export function clients(ctx,params) {
@@ -435,11 +469,12 @@ export function clients(ctx,params) {
   const order=(a,b)=>{
     if (!sort) return Number(b.active)-Number(a.active)||collation.compare(deviceLabel(a),deviceLabel(b));
     const left=clientSort[sort](a),right=clientSort[sort](b);
-    if (!left || !right) return Number(!left)-Number(!right)||collation.compare(a.mac,b.mac);
-    const difference=sort==='last'?left-right:collation.compare(left,right);
+    const missingLeft=left==null || left==='',missingRight=right==null || right==='';
+    if (missingLeft || missingRight) return Number(missingLeft)-Number(missingRight)||collation.compare(a.mac,b.mac);
+    const difference=typeof left==='number'?left-right:collation.compare(left,right);
     return difference*(dir==='asc'?1:-1)||collation.compare(a.mac,b.mac);
   };
-  const visible=all.filter(i=>(!ap || i.row?.ap===ap) && (attached!=='yes'||i.active)
+  const visible=all.filter(i=>(!ap || i.row?.ap===ap) && (attached!=='yes'||i.active) && (attached!=='no'||!i.active)
     && (!needle || [deviceLabel(i),i.hostname,i.manufacturer,i.mac,i.row?.meta.ip,i.profile.location,i.profile.type].some(x=>x?.toLowerCase().includes(needle)))).sort(order);
   const names=apNames(ctx.store);
   const header=(key,label)=>({label,direction:sort===key?dir:'',href:query('/clients',{
@@ -450,16 +485,18 @@ ${section('Device roster',`<form class="filters" method="get" action="/clients">
   <label>Find a device<input name="q" placeholder="Hostname, name, IP, or MAC" value="${h(needle)}"></label>
   ${sort?`<input type="hidden" name="sort" value="${h(sort)}"><input type="hidden" name="dir" value="${dir}">`:''}
   <label>Access point<select name="ap">${option('','All access points',ap)}${[...names].map(([id,l])=>option(id,l,ap)).join('')}</select></label>
-  <label>Connection<select name="attached">${option('','All known devices',attached)}${option('yes','Recently observed',attached)}</select></label>
+  <label>Connection<select name="attached">${option('','All known devices',attached)}${option('yes','Recently observed',attached)}
+    ${option('no','Not recently observed',attached)}</select></label>
   <button type="submit">Apply filters</button></form>
   <p class="muted">${visible.length} of ${all.length} known devices · ${visible.filter(i=>i.active).length} recently observed</p>
   ${visible.length?table([header('device','Device'),header('hostname','Hostname'),header('mac','MAC address'),
-    header('manufacturer','Manufacturer'),header('ap','Access point'),header('band','Band'),'Signal','TX / RX PHY rate',header('last','Last seen')],visible.map(i=>{
+    header('manufacturer','Manufacturer'),header('ap','Access point'),header('band','Band'),header('signal','Signal'),
+    header('tx','TX PHY rate'),header('rx','RX PHY rate'),header('last','Last seen')],visible.map(i=>{
     const r=i.row,m=r?.meta,v=r?.values;
     return [`${link(detailUrl(i.mac),deviceLabel(i))}<span class="cell-sub">${h([m?.ip,i.profile.location].filter(Boolean).join(' · '))}</span>`,
       h(i.hostname || '—'),h(i.mac),h(i.manufacturer || '—'),
       m?`${h(m.apName || r.ap)}${i.active?'':`<span class="cell-sub">Last observed here</span>`}`:'—',
-      h(r?.band || '—'),h(fmt(v?.rssi,'dBm')),h(`${fmt(v?.txRate,'Mbps')} / ${fmt(v?.rxRate,'Mbps')}`),
+      h(r?.band || '—'),h(fmt(v?.rssi,'dBm')),h(fmt(v?.txRate,'Mbps')),h(fmt(v?.rxRate,'Mbps')),
       h(stamp(i.lastSeen,ctx.config.zone))];
   })):empty('No devices match these filters.')}`)}`);
 }
@@ -505,7 +542,7 @@ ${pSeries.length?chart(ctx,{rows:pSeries,...times,unit:'ms',title:'Probe respons
 ${lossSeries.length?chart(ctx,{rows:lossSeries,...times,unit:'%',title:'Probe packet loss',markers:marks,gap:100,min:0,max:100}):''}`)}
 ${section('Associated incidents',incidentsList(ctx,related))}
 ${section('Connection history',showEvents(ctx,ctx.store.eventList(times.from,times.to,100,mac)))}
-${section('Observations',observationCards(ctx,observations(ctx.store,ctx.config,epoch(),mac)))}
+${section('Observations',observationCards(ctx,observations(ctx.store,ctx.config,epoch(),mac).slice(0,24)))}
 </div>`);
 }
 export function history(ctx,params) {

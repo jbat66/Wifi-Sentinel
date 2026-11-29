@@ -13,6 +13,7 @@ import { bands,severities,symptoms,epoch,parseJson } from './metrics.js';
 import { readTime } from './time.js';
 import { Auth, InputError, RateLimit } from './auth.js';
 import { ConnectionSettings } from './connection.js';
+import { observations } from './analysis.js';
 import * as view from './views.js';
 
 const assets=new Map([
@@ -210,6 +211,21 @@ export function buildServer(application) {
         ctx.auth.signOut(res,ctx.session);
         return redirect(res,'/login');
       }
+      if (path==='/observations/visibility' && method==='POST') {
+        const fields=await form(req,ctx);
+        const id=fields.get('observation');
+        const action=fields.get('action');
+        if (!/^[a-f0-9]{64}$/.test(id ?? '') || !['ignore','restore'].includes(action)) {
+          throw new InputError('Choose a valid observation.');
+        }
+        if (action==='restore') ctx.store.restoreObservation(id);
+        else {
+          const observation=observations(ctx.store,ctx.config).find(item=>item.id===id);
+          if (observation) ctx.store.ignoreObservation(observation);
+        }
+        const show=fields.get('show')==='ignored'?'?show=ignored':'';
+        return redirect(res,`/${show}#recent-observations`);
+      }
       if (path==='/settings') {
         if (method==='GET') return send(res,view.settingsPage(ctx,'',url.searchParams.get('saved')==='yes'));
         let fields;
@@ -223,10 +239,32 @@ export function buildServer(application) {
           return send(res,view.settingsPage(ctx,error.message,false,fields),400);
         }
       }
-      if (path==='/probes/edit') {
+      if (path==='/probes/add') {
+        if (method==='GET') return send(res,view.addProbePage(ctx));
+        let fields;
+        try {
+          fields=await form(req,ctx);
+          ctx.connection.addProbe(fields);
+          ctx.collector.refreshProbes();
+          return redirect(res,'/probes?saved=yes');
+        } catch(error) {
+          if (!(error instanceof InputError)) throw error;
+          return send(res,view.addProbePage(ctx,error.message,fields),400);
+        }
+      }
+      if (path==='/probes/edit' || path==='/probes/delete') {
         const params=url.searchParams;
         const target=ctx.config.probes.find(probe=>probe.label===params.get('subject'));
         if (target) {
+          if (path==='/probes/delete') {
+            if (method==='GET') return send(res,view.deleteProbePage(ctx,target,params));
+            await form(req,ctx);
+            if (!ctx.config.probes.includes(target)) {
+              return send(res,view.message(ctx,'Probe changed','Review the current probe before deleting it.','/probes','Back to probes'),409);
+            }
+            ctx.connection.deleteProbe(target.label);
+            return redirect(res,'/probes?deleted=yes');
+          }
           if (method==='GET') return send(res,view.editProbePage(ctx,target,params));
           let fields;
           try {
@@ -289,7 +327,7 @@ export function buildServer(application) {
           let fields;
           try {
             fields=await form(req,ctx);
-            ctx.connection.addClientProbe(fields,mac);
+            ctx.connection.addProbe(fields,mac);
             ctx.collector.refreshProbes();
             return redirect(res,'/probes?saved=yes');
           } catch(error) {

@@ -26,10 +26,13 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .rail nav a:hover,.rail nav a[aria-current]{color:#fff;background:#245346}
 .rail nav a[aria-current]{font-weight:700;box-shadow:inset 3px 0 #69cba7}
 .rail-foot{display:flex;flex-direction:column;align-items:flex-start;gap:.6rem;margin:auto .4rem 0;color:#c1dbcf;font-size:.83rem}
+.rail-actions{display:flex;align-items:center;gap:.25rem;flex-wrap:wrap}
 .rail-status{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .6rem}
 .rail-status>span:nth-child(2){flex-basis:100%}
 .settings-link{display:inline-flex;align-items:center;gap:.55rem;color:var(--rail-ink);text-decoration:none;padding:.4rem .45rem;border-radius:7px;font-size:.95rem;font-weight:650}
 .settings-link:hover,.settings-link[aria-current]{background:#245346;color:#fff}
+.rail-sign-out{background:transparent;border-color:transparent;color:var(--rail-ink);padding:.4rem .45rem;white-space:nowrap;font-size:.85rem}
+.rail-sign-out:hover{background:#245346;color:#fff}
 .main{max-width:1800px;margin-left:218px;padding:2rem clamp(1rem,3vw,3.25rem) 1rem}
 .page-head{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin:.45rem 0 1.5rem}
 .page-head h1{font-size:clamp(2rem,3.5vw,3.05rem);letter-spacing:-.055em;line-height:1.12;margin:0}
@@ -43,6 +46,7 @@ p{margin:.6rem 0}
 .stat strong{font-size:clamp(1.25rem,2.1vw,1.72rem);letter-spacing:-.04em;line-height:1.23;overflow-wrap:anywhere}
 .stat strong a{color:inherit;text-decoration:underline;text-underline-offset:.15em}
 .warn-text strong{color:var(--warn)}
+.good-text strong{color:var(--accent)}
 .dashboard-grid{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(0,1fr);align-items:start;gap:1rem}
 .panel{min-width:0;padding:1.1rem clamp(.85rem,1.8vw,1.4rem);border:1px solid var(--line);border-radius:12px;background:var(--surface);margin:0 0 1rem}
 .dashboard-grid>.panel{margin:0}
@@ -130,7 +134,7 @@ legend{font-weight:650;color:#314d43;font-size:.92rem}
 .account-version{margin-top:1.2rem;font-size:.83rem;color:var(--muted)}
 .settings-dialog{width:min(94vw,740px);max-height:90dvh;padding:1.25rem;border:1px solid #b9cec2;border-radius:14px;background:var(--surface);color:var(--ink);overflow:auto;box-shadow:0 16px 55px #122e2545}
 .settings-dialog::backdrop{background:#102b226b}
-.dialog-head,.probe-actions,.sign-out{display:flex;align-items:center;justify-content:space-between;gap:.65rem}
+.dialog-head,.probe-actions{display:flex;align-items:center;justify-content:space-between;gap:.65rem}
 .dialog-head{margin-bottom:1rem}
 .dialog-head h1{margin-top:0}
 .dialog-head p{margin:.35rem 0 0}
@@ -144,7 +148,6 @@ legend{font-weight:650;color:#314d43;font-size:.92rem}
 .probe-actions{margin-top:.65rem}
 .probe-result{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;margin:0 0 .55rem;color:var(--muted);font-size:.87rem}
 .dialog-actions{display:flex;justify-content:flex-end;padding:.7rem 0;border-top:1px solid var(--line);margin-top:.35rem}
-.sign-out{color:var(--muted);font-size:.9rem}
 footer{margin:.95rem 0 0;padding:.75rem 0 0;color:var(--muted);border-top:1px solid var(--line);font-size:.83rem;display:flex;justify-content:space-between}
 @media(max-width:1100px){.dashboard-grid{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}}
 @media(max-width:900px){.rail{width:174px}.main{margin-left:174px}.dashboard-grid{grid-template-columns:minmax(0,1fr)}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -154,6 +157,7 @@ footer{margin:.95rem 0 0;padding:.75rem 0 0;color:var(--muted);border-top:1px so
   .rail nav{display:flex;justify-content:space-between;overflow:auto;margin:0;gap:.18rem}
   .rail nav a{font-size:.79rem;padding:.4rem;gap:.2rem;white-space:nowrap}
   .rail nav svg{display:none}.rail-foot{flex-direction:row;align-items:center;justify-content:space-between;margin:0}
+  .rail-actions{flex-wrap:nowrap}
   .rail-status{justify-content:flex-end;font-size:.7rem}.rail-status>span:nth-child(2){flex-basis:auto}
   .main{margin:0;padding:1rem .7rem}.page-head{align-items:start;flex-direction:column}
   #recent-observations{scroll-margin-top:10rem}

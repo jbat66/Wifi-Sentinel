@@ -116,14 +116,21 @@ export class ConnectionSettings {
     this.db.prepare('INSERT OR REPLACE INTO connection_settings VALUES(1,?)')
       .run(JSON.stringify({router:{host,port,name,user,useSshConfig},probes,credentialsId,dnsServer}));
   }
-  addClientProbe(params,mac) {
-    const target={...probeFromForm(params,0),mac};
+  replaceProbes(probes) {
+    this.write(this.config.router,probes,this.read()?.credentialsId,this.config.dnsServer);
+    this.config.probes=probes;
+  }
+  addProbe(params,mac) {
+    const target=probeFromForm(params,0);
+    if (mac!==undefined) target.mac=mac;
     if (this.config.probes.some(probe=>probe.label===target.label)) {
       throw new InputError('A probe with that label already exists. Choose a different label.');
     }
-    const probes=validProbes([...this.config.probes,target]);
-    this.write(this.config.router,probes,this.read()?.credentialsId,this.config.dnsServer);
-    this.config.probes=probes;
+    if (this.config.probes.length>=40) throw new InputError('Configure up to 40 probes.');
+    this.replaceProbes([...this.config.probes,...validProbes([target])]);
+  }
+  deleteProbe(label) {
+    this.replaceProbes(this.config.probes.filter(probe=>probe.label!==label));
   }
   editProbe(label,params) {
     const probes=[...this.config.probes];

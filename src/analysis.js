@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import { epoch } from './metrics.js';
 import { dnsIdentity } from './dns.js';
 
 const identity = row => `${row.kind}|${row.subject}|${row.ap}|${row.band}`;
+const observationId=(...parts)=>createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 export const rules=[
   ['radio','busy','busy','high','Sustained channel congestion','Compare a wired control with affected clients. Inspect neighboring channel activity before changing channel settings.'],
   ['radio','retry','retry','high','Radio retransmissions are elevated','Compare retry changes with channel busy and client RSSI.'],
@@ -46,7 +48,7 @@ export function observations(store,config,now=epoch(),subject='') {
       const values=lastReadings.map(row=>reading(row,key));
       const limit=config.thresholds[setting];
       if (!values.every(value=>direction==='low'?value<=limit:value>=limit)) continue;
-      observations.push({title,level:'Observed threshold',confidence:'Measured',
+      observations.push({id:observationId(kind,key,last.subject,last.ap,last.band),title,level:'Observed threshold',confidence:'Measured',
         evidence:`${label(last,names,dns)}${last.band?' · '+last.band:''} · ${min} samples from ${print(Math.min(...values))} to ${print(Math.max(...values))} (threshold ${print(limit)}).`,action,
         subject:last.subject,kind,key,ts:lastReadings.at(-1).ts});
       if (kind==='client' && key==='retry') {
@@ -57,12 +59,14 @@ export function observations(store,config,now=epoch(),subject='') {
     }
     if (last.kind==='probe' && records.slice(-min).length>=min
       && records.slice(-min).every(row=>row.values.success===0)) {
-      observations.push({title:'Repeated probe failures',level:'Observed threshold',confidence:'Measured',
+      observations.push({id:observationId('probe','repeated-failures',last.subject,last.ap,last.band),
+        title:'Repeated probe failures',level:'Observed threshold',confidence:'Measured',
         evidence:`${last.subject} · ${min} consecutive ${last.meta.method?.toUpperCase()} probe failures.`,
         action:'Compare a wired target and verify whether the device accepts this probe method.',subject:last.subject,kind:'probe',ts:last.ts});
     }
   }
   for (const [band,clients] of affected) if (clients.size>=2) observations.unshift({
+    id:observationId('client-retries-by-band',band),
     title:'Several clients show elevated retries',level:'Possible contributing factor',confidence:'Moderate',
     ts:Math.max(...clients.values()),
     evidence:`${clients.size} clients on ${band} crossed the retry threshold during the recent window.`,
@@ -71,6 +75,7 @@ export function observations(store,config,now=epoch(),subject='') {
   const events=store.eventList(now-900,now,500,subject);
   const movement=Map.groupBy(events.filter(event=>event.type==='roam'),e=>e.subject);
   for (const [mac,list] of movement) if (list.length>=config.thresholds.roam) observations.push({
+    id:observationId('roam',mac),
     title:'Frequent AP changes',level:'Observed event',confidence:'Measured',subject:mac,kind:'client',ts:list[0].ts,
     evidence:`${names.get(mac)?.name || mac} moved between access points ${list.length} times in 15 minutes.`,
     action:'Check signal at both access points and look for backhaul or coverage changes at the same times.',
@@ -81,10 +86,10 @@ export function observations(store,config,now=epoch(),subject='') {
     [['radio-reset','driver-disconnect','dfs-log','system-warning'],'Driver or system events','Check the incident timeline for affected interfaces and repeated reason codes.'],
   ]) {
     const relevant=events.filter(event=>types.includes(event.type));
-    if (relevant.length) observations.push({title,level:'Observed event',confidence:'Measured',
+    if (relevant.length) observations.push({id:observationId('events',...types),title,level:'Observed event',confidence:'Measured',
       evidence:`${relevant.length} event${relevant.length===1?'':'s'} in 15 minutes. ${relevant[0].detail}`,action,ts:relevant[0].ts});
   }
-  return observations.slice(0,24);
+  return observations;
 }
 const comparisons=[
   ['radio','busy','Channel busy',12],['radio','noise','Noise floor',4],['radio','obss','Overlapping BSS airtime',12],

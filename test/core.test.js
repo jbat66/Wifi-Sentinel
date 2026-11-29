@@ -243,6 +243,7 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     }))).flat());
     const home=await logIn(client);
     assert.match(home,/Report Network Problem/);
+    assert.match(home,/<div class="rail-foot">[\s\S]*action="\/logout"[\s\S]*>Sign out<\/button>[\s\S]*<\/aside>/);
     assert.match(home,/Example incident/);
     assert.match(home,/href="\/probes"/);
     assert.match(home,/<time class="observation-time" datetime="[^"]+Z">/);
@@ -279,6 +280,22 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     assert.match(reversed,/aria-sort="descending"/);
     assert.ok(namesIn(reversed).indexOf('zebra-printer.lan')<namesIn(reversed).indexOf('alpha-camera.lan'));
     assert.match(await client.page('/clients?sort=manufacturer&dir=asc&q=printer'),/q=printer[^"\s]*&amp;dir=desc/);
+    app.ctx.store.record([
+      {ts:epoch()-1,kind:'client',subject:'02:00:00:00:00:A1',values:{rssi:-100,txRate:100,rxRate:20},meta:{name:'Sort test A'}},
+      {ts:epoch()-500,kind:'client',subject:'02:00:00:00:00:A2',values:{rssi:-9,txRate:0,rxRate:200},meta:{name:'Sort test B'}},
+    ]);
+    for (const [sort,first] of [['signal','A'],['tx','B'],['rx','A']]) {
+      const sorted=await client.page(`/clients?q=sort+test&sort=${sort}&dir=asc`);
+      assert.match(sorted,new RegExp(`aria-sort="ascending"[^>]*><a[^>]+sort=${sort}&amp;dir=desc`));
+      assert.equal(namesIn(sorted).match(/>Sort test ([AB])<\/a>/)?.[1],first);
+      const reversed=await client.page(`/clients?q=sort+test&sort=${sort}&dir=desc`);
+      assert.equal(namesIn(reversed).match(/>Sort test ([AB])<\/a>/)?.[1],first==='A'?'B':'A');
+    }
+    const offline=await client.page('/clients?q=sort+test&attached=no');
+    assert.match(offline,/<option value="no" selected>Not recently observed/);
+    assert.match(namesIn(offline),/Sort test B/);
+    assert.doesNotMatch(namesIn(offline),/Sort test A/);
+    assert.doesNotMatch(namesIn(await client.page('/clients?q=sort+test&attached=yes')),/Sort test B/);
     const device=roster.match(/href="(\/clients\/[^"]+)">Workshop printer/)[1];
     assert.equal((await req(device)).status,200);
     assert.match(await client.page(device),/<dt>Hostname<\/dt><dd>zebra-printer.lan<\/dd>/);
@@ -325,7 +342,24 @@ test('clean live setup, settings and probes persist, logout invalidates the sess
     assert.match(home,/Router configuration needed/);
     assert.match(home,/America\/Denver/);
     assert.match(home,/v20\d\d\.\d\d\.\d\d\.\d+/);
-    assert.match(await client.page('/settings'),/data-settings-dialog/);
+    const settingsHtml=await client.page('/settings');
+    assert.match(settingsHtml,/data-settings-dialog/);
+    assert.doesNotMatch(settingsHtml.split('<dialog')[1],/Sign out/);
+    const observationTs=epoch()-1;
+    app.ctx.store.status('radio',observationTs);
+    app.ctx.store.record([60,30,0].map(offset=>({
+      ts:observationTs-offset,kind:'system',subject:'Health fixture',values:{cpu:94},
+    })));
+    const healthPage=await client.page('/');
+    const observation=healthPage.match(/name="observation" value="([a-f0-9]{64})"/)?.[1];
+    assert.ok(observation);
+    assert.match(healthPage,/>Needs attention<\/a>/);
+    assert.equal((await client.submit('/observations/visibility',{observation,action:'ignore'},'invalid')).status,400);
+    assert.equal((await client.submit('/observations/visibility',{observation,action:'ignore'})).headers.get('location'),'/#recent-observations');
+    const quiet=await client.page('/');
+    assert.match(quiet,/class="stat good-text"[^>]*><span class="stat-label">Network health<\/span><strong>No sustained alerts/);
+    assert.doesNotMatch(quiet,/Sustained router CPU load/);
+    assert.match(await client.page('/?show=ignored'),/Sustained router CPU load[\s\S]*value="restore">Restore/);
     assert.equal((await client.submit('/settings',{host:'router.local',routerKey:'not a key'})).status,400);
     const key=testKey();
     const fields={host:'router.local',port:'2222',routerName:'Living Room',routerUser:'admin',routerKey:key.private,hostKey:key.public,dnsServer:'192.168.1.1',
@@ -389,6 +423,12 @@ test('clean live setup, settings and probes persist, logout invalidates the sess
     client=browser(app.server.address().port);
     assert.equal((await client.req('/setup')).headers.get('location'),'/login');
     assert.doesNotMatch(await logIn(client),/Router configuration needed/);
+    app.ctx.store.status('radio',epoch());
+    assert.match(await client.page('/'),/No sustained alerts/);
+    assert.match(await client.page('/?show=ignored'),/Sustained router CPU load[\s\S]*value="restore">Restore/);
+    assert.equal((await client.submit('/observations/visibility',{observation,action:'restore',show:'ignored'})).headers.get('location'),
+      '/?show=ignored#recent-observations');
+    assert.match(await client.page('/'),/>Needs attention<\/a>/);
     assert.match(await client.page('/settings'),/Gateway/);
     assert.equal(app.ctx.config.probes[0].enabled,false);
     assert.equal(app.ctx.config.router.port,2222);
@@ -406,6 +446,20 @@ test('clean live setup, settings and probes persist, logout invalidates the sess
     assert.match(results,/Unavailable/);
     assert.match(results,/ICMP socket \(permission denied\)/);
     assert.match(await client.page('/settings'),/ICMP socket \(permission denied\)/);
+    assert.match(await client.page('/probes'),/href="\/probes\/add">Add probe<\/a>/);
+    assert.match(await client.page('/probes/add'),/>Save probe<\/button>/);
+    const newProbe={probe_0_label:'Standalone',probe_0_host:'192.168.1.55',probe_0_method:'icmp',
+      probe_0_group:'wired',probe_0_enabled:'1'};
+    assert.equal((await client.submit('/probes/add',newProbe)).headers.get('location'),'/probes?saved=yes');
+    assert.match(await client.page('/probes'),/href="\/probes\/delete\?subject=Standalone"/);
+    assert.match(await client.page('/probes/edit?subject=Standalone'),/>Delete probe<\/a>/);
+    const deleteUrl='/probes/delete?subject=Workshop+%2F+temperature';
+    assert.match(await client.page(deleteUrl),/Existing probe history is kept/);
+    assert.equal((await client.submit(deleteUrl,{},'invalid')).status,400);
+    assert.equal((await client.submit(deleteUrl,{})).headers.get('location'),'/probes?deleted=yes');
+    assert.doesNotMatch(await client.page('/probes?deleted=yes'),/Workshop \/ temperature/);
+    assert.ok(app.ctx.store.recent('probe',0,'Workshop / temperature').length);
+    assert.deepEqual(app.ctx.connection.read().probes.map(p=>p.label),['Gateway','Standalone']);
   } finally {
     await app.stop();
     await rm(dir,{recursive:true,force:true});

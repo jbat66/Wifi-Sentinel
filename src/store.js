@@ -54,6 +54,9 @@ export class Store {
       CREATE TABLE IF NOT EXISTS devices(
         mac TEXT PRIMARY KEY, name TEXT, type TEXT, location TEXT, priority TEXT, notes TEXT
       );
+      CREATE TABLE IF NOT EXISTS ignored_observations(
+        id TEXT PRIMARY KEY, ignored_at INTEGER NOT NULL, observation TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS client_dns(
         mac TEXT, address TEXT, resolver TEXT NOT NULL, hostname TEXT NOT NULL, checked INTEGER NOT NULL,
         PRIMARY KEY(mac,address)
@@ -243,6 +246,17 @@ export class Store {
   }
   devices() {
     return new Map(this.db.prepare('SELECT * FROM devices ORDER BY mac').all().map(row => [row.mac,row]));
+  }
+  ignoredObservations() {
+    return new Map(this.db.prepare('SELECT id,observation FROM ignored_observations ORDER BY ignored_at DESC,id').all()
+      .map(row=>[row.id,parseJson(row.observation)]));
+  }
+  ignoreObservation(observation) {
+    this.db.prepare('INSERT OR IGNORE INTO ignored_observations VALUES(?,?,?)')
+      .run(observation.id,epoch(),JSON.stringify(observation));
+  }
+  restoreObservation(id) {
+    this.db.prepare('DELETE FROM ignored_observations WHERE id=?').run(id);
   }
   rollups(now) {
     for (const [index, step] of seconds.entries()) {
