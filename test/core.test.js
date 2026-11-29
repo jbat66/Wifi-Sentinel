@@ -211,6 +211,11 @@ test('collects pfSense sections independently and decodes traffic, gateway histo
     dpinger:'monitor found',gateway:'WAN_DHCP 12000 2200 5\nWAN_FAIL 12000 200 100\nWARMING 0 0 0',
     gatewayLog:stamp+' fw dpinger 42 - - WAN_DHCP 1.2.3.4: Alarm latency 800ms loss 30%',
     arp:arp+'\n? (10.0.0.6) at (incomplete) on igc1',
+    dhcp:JSON.stringify({backend:'Kea',leases:{rows:[
+      {mac:'ac:84:c6:b6:c5:59',ip:'10.0.0.59',hostname:'Workshop-Sensor.',end:now+1800,start:now-1800},
+      {mac:'AC:84:C6:B6:C5:58',ip:'10.0.0.58',hostname:'old',end:now-1},
+    ]},reservations:{error:'The SSH user could not read the pfSense DHCP reservations.'}}),
+    dhcpLog:stamp+' fw kea-dhcp4 42 - - DHCP4_LEASE_ALLOC [hwtype=1 ac:84:c6:b6:c5:59], cid=private: lease 10.0.0.59 has been allocated',
     thermal:'dev.cpu.0.temperature: 40.0C\ndev.cpu.1.temperature: 42.0C',
     performance:' procs memory page disks faults cpu\n r b w avm fre flt re pi po fr sr ad in sy cs us sy id\n'+
       ' 0 0 0 1G 600M 0 0 0 0 0 0 0 0 0 0 1 5 94\n 0 0 0 1G 620M 0 0 0 0 0 0 0 0 0 0 7 9 84',
@@ -221,7 +226,7 @@ test('collects pfSense sections independently and decodes traffic, gateway histo
     return Object.keys(pfCommands).map(key=>'@PFS:'+key+'\n'+(raw[key] ?? 'fixture')+
       '\n@RC:'+(key==='pfInterfaces'?'1':'0')+'\n').join('');
   };
-  const groups=['fast','arp','detail','capture'];
+  const groups=['fast','arp','dhcp','detail','capture'];
   const decode=new FirewallDecoder();
   const first=decode.decode(await readFirewall(firewall,groups,undefined,transport),firewall,now);
   const find=(result,kind,subject)=>result.samples.find(row=>row.kind===kind&&row.subject===subject)?.values;
@@ -237,6 +242,13 @@ test('collects pfSense sections independently and decodes traffic, gateway histo
   assert.equal(find(first,'gateway','WARMING'),undefined);
   assert.equal(first.events[0].type,'gateway-alarm');
   assert.equal(first.events[0].ts,now-15);
+  assert.equal(first.dhcp.leases.rows[0].hostname,'workshop-sensor');
+  assert.equal(first.dhcp.leases.rows.length,1);
+  assert.match(first.failures.reservations,/could not read/);
+  assert.equal(first.dhcpEvents[0].type,'dhcp-ack');
+  assert.equal(first.dhcpEvents[0].subject,'AC:84:C6:B6:C5:59');
+  assert.match(first.dhcpEvents[0].detail,/10\.0\.0\.59/);
+  assert.doesNotMatch(first.dhcpEvents[0].detail,/private/);
   assert.equal(find(first,'firewallInterface','igc0').txMbps,undefined);
   assert.equal(find(first,'firewallInterface','lo0').txBytes,200);
   raw.traffic=traffic(4000,30009000);
@@ -260,6 +272,11 @@ test('collects pfSense sections independently and decodes traffic, gateway histo
     assert.equal(store.firewallArp('10.0.0.2',now).size,0);
     store.saveFirewallArp(firewall.host,[...parseArp(arp),{mac,ip:'10.0.0.60',iface:'igc2'}],now);
     assert.equal(store.firewallArp(firewall.host,now).size,0);
+    store.saveFirewallDhcp(firewall.host,first.dhcp,new Set([mac]),now);
+    const dhcp=store.firewallDhcp(firewall.host,now);
+    assert.equal(clientAddress({subject:mac,meta:{}},new Map(),dhcp.leases).source,'pfSense DHCP lease');
+    assert.equal(store.firewallDhcp(firewall.host,now+601).leases.size,0);
+    assert.equal(store.firewallDhcp('10.0.0.2',now).leases.size,0);
   } finally {store.close();}
 });
 
@@ -412,6 +429,22 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     assert.match(await client.page('/clients?q=10.0.0.51'),/Sort test A[\s\S]*10\.0\.0\.51 · pfSense ARP/);
     assert.match(await client.page('/clients/02%3A00%3A00%3A00%3A00%3AA1'),/pfSense ARP/);
     assert.match(await client.page('/clients/02%3A00%3A00%3A00%3A00%3AA1/probe'),/name="probe_0_host" value="10\.0\.0\.51"/);
+    const offlineMac='02:00:00:00:00:A2';
+    const checked=epoch();
+    app.ctx.store.saveFirewallDhcp('10.0.0.1',{
+      leases:{backend:'Kea',rows:[{mac:offlineMac,ip:'10.0.0.52',hostname:'dhcp-sensor',start:checked-120,end:checked+3600}]},
+      reservations:{backend:'Kea',rows:[{mac:offlineMac,ip:'10.0.0.53',hostname:'reserved-sensor',iface:'IoT',description:'Storage sensor'}]},
+    },new Set([offlineMac]),checked);
+    app.ctx.store.record([],[{id:'dhcp-client-fixture',ts:checked-1,type:'dhcp-nak',subject:offlineMac,
+      ap:'10.0.0.1',detail:'DHCP request rejected · 10.0.0.52'}]);
+    const dhcpClient=await client.page('/clients/02%3A00%3A00%3A00%3A00%3AA2');
+    assert.match(dhcpClient,/10\.0\.0\.52 · pfSense DHCP lease/);
+    assert.match(dhcpClient,/<dt>Hostname<\/dt><dd>dhcp-sensor<\/dd>/);
+    assert.match(dhcpClient,/>Lease expires</);
+    assert.match(dhcpClient,/10\.0\.0\.53[\s\S]*reserved-sensor[\s\S]*Storage sensor/);
+    assert.match(dhcpClient,/DHCP request rejected/);
+    assert.match(await client.page('/clients?q=reserved-sensor&attached=no'),/dhcp-sensor/);
+    assert.doesNotMatch(await client.page('/clients?q=dhcp-sensor&attached=yes'),/>dhcp-sensor<\/a>/);
     app.ctx.store.record([{ts:epoch()-1,kind:'gateway',subject:'WAN_DHCP',ap:'10.0.0.1',values:{latency:12,loss:5}},
       {ts:epoch()-1,kind:'firewallVitals',subject:'10.0.0.1',ap:'10.0.0.1',values:{acpiTemperature:26.9}}]);
     const firewallPage=await client.page('/pfsense');

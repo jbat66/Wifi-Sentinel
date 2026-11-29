@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { lanAddress, macPattern } from './config.js';
 import { ssh } from './router.js';
+import { clientLease, decodeDhcp, readDhcpEvents, readPfLogTime } from './dhcp.js';
 
-export const pfIntervals={fast:30000,arp:60000,detail:180000};
+const dhcpScript=readFileSync(new URL('./pfsense-dhcp.php',import.meta.url),'utf8').replace(/\r\n/g,'\n');
+export const pfIntervals={fast:30000,arp:60000,dhcp:60000,detail:180000};
 export const pfCommands={
   clock:['fast','Firewall clock',"date '+%s %z'"],
   boot:['fast','Boot time','sysctl -n kern.boottime'],
@@ -25,6 +28,8 @@ export const pfCommands={
   ].join('\n')],
   gatewayLog:['fast','Gateway alarm log','tail -n 100 /var/log/gateways.log'],
   arp:['arp','ARP table','arp -an'],
+  dhcp:['dhcp','DHCP client data',"/usr/local/bin/php <<'SENTINEL_DHCP_PHP'\n"+dhcpScript.trimEnd()+'\nSENTINEL_DHCP_PHP'],
+  dhcpLog:['dhcp','DHCP event log','tail -n 160 /var/log/dhcpd.log'],
   thermal:['detail','Temperature sensors',[
     'status=1',
     'if sysctl dev.cpu; then status=0; fi',
@@ -45,7 +50,7 @@ export const pfCommands={
 };
 
 export async function readFirewall(firewall,groups,signal,transport=ssh) {
-  const selected=Object.entries(pfCommands).filter(([, [group]])=>groups.includes(group));
+  const selected=Object.entries(pfCommands).filter(([key,[group]])=>groups.includes(group) || (key==='clock' && groups.includes('dhcp')));
   const script=['export LC_ALL=C',...selected.map(([key,[,,command]])=>
     "printf '@PFS:" + key + "\\n'\n(\n" + command + "\n) 2>&1\nprintf '\\n@RC:%s\\n' \"$?\""),
     'exit 0',''].join('\n');
@@ -64,6 +69,11 @@ export async function readFirewall(firewall,groups,signal,transport=ssh) {
     else if (frame[2]!=='0') {
       if (key==='dpinger') issue='No gateway monitor process found.';
       else if (key==='gateway') issue='No readable gateway status returned.';
+      else if (key==='dhcpLog' && /permission denied|operation not permitted/i.test(value)) {
+        issue='The SSH user cannot read /var/log/dhcpd.log.';
+      } else if (key==='dhcpLog' && /no such file/i.test(value)) {
+        issue='/var/log/dhcpd.log was not found on pfSense.';
+      }
       else if (key==='gatewayLog' && /permission denied|operation not permitted/i.test(value)) {
         issue='The SSH user cannot read /var/log/gateways.log.';
       } else if (key==='gatewayLog' && /no such file|cannot open.*not found/i.test(value)) {
@@ -78,11 +88,14 @@ export async function readFirewall(firewall,groups,signal,transport=ssh) {
 
 export async function checkFirewall(firewall,signal,reader=readFirewall) {
   const results=new Map();
-  const batches=[['fast','arp'],['detail'],['capture']];
+  const batches=[['fast','arp'],['dhcp'],['detail'],['capture']];
   for (const groups of batches) {
     if (signal.aborted) throw new Error('The pfSense connection changed during the check.');
     try {
-      for (const [key,result] of await reader(firewall,groups,signal)) results.set(key,result);
+      for (const [key,result] of await reader(firewall,groups,signal)) {
+        if (key==='clock' && results.has(key) && result.issue) continue;
+        results.set(key,result);
+      }
     } catch(error) {
       if (signal.aborted) throw new Error('The pfSense connection changed during the check.');
       if (!results.size && /^SSH (host key verification failed|authentication was rejected|algorithms offered)/.test(error.message)) throw error;
@@ -104,9 +117,13 @@ export function parseArp(output) {
   return entries;
 }
 
-export function clientAddress(row,arp) {
+export function clientAddress(row,arp,leases=new Map()) {
   const ip=row?.meta.ip?.trim();
-  return lanAddress(ip)?{ip,source:'ASUS'}:arp.get(row?.subject) ?? {ip,source:ip?'ASUS':''};
+  if (lanAddress(ip)) return {ip,source:'ASUS'};
+  const neighbor=arp.get(row?.subject);
+  if (neighbor) return neighbor;
+  const lease=clientLease(leases,row?.subject);
+  return lease?{ip:lease.ip,source:'pfSense DHCP lease',checked:lease.checked}:{ip,source:ip?'ASUS':''};
 }
 
 const count=(output,pattern)=>{
@@ -133,20 +150,11 @@ function interfaceCounters(output) {
 }
 
 function gatewayEvents(output,clock,now,source) {
-  const tz=clock?.match(/^\d+\s+([+-]\d{4})/m)?.[1];
-  const zone=tz ? tz.slice(0,3)+':'+tz.slice(3) : '';
-  const offset=tz ? (tz[0]==='-'?-1:1)*(Number(tz.slice(1,3))*3600+Number(tz.slice(3))*60) : 0;
   const events=[];
   for (const line of output.split('\n')) {
     const event=line.match(/\bdpinger(?:\[\d+\])?(?::\s+|\s+\S+\s+\S+\s+\S+\s+)(\S+)\s+\S+:\s+(Alarm|Clear)\b(.*)/i);
     if (!event) continue;
-    const iso=line.match(/^(?:<\d+>1\s+)?(\d{4}-\d\d-\d\dT\S+)/)?.[1];
-    const legacy=line.match(/^([A-Z][a-z]{2}\s+\d{1,2}\s+\d\d:\d\d:\d\d)/)?.[1];
-    const local=new Date((now+offset)*1000);
-    const year=local.getUTCFullYear();
-    const localSeconds=y=>Date.parse(legacy+' '+y+' '+zone)/1000;
-    const ts=Math.floor(iso ? Date.parse(iso)/1000 : (legacy && zone ?
-      (localSeconds(year)>now+120?localSeconds(year-1):localSeconds(year)) : NaN));
+    const ts=readPfLogTime(line,clock,now);
     if (!Number.isFinite(ts) || ts>now+120 || ts<now-3600) continue;
     const type=event[2].toLowerCase()==='alarm'?'gateway-alarm':'gateway-recovery';
     const id=createHash('sha256').update(JSON.stringify([source,ts,type,event[1],event[3]])).digest('hex');
@@ -233,7 +241,13 @@ export class FirewallDecoder {
       traffic:traffic.size>0,pf:Number.isFinite(stateCount),performance:Number.isFinite(idle)})) {
       if (results.has(key) && !failures[key] && !valid) failures[key]='The response did not contain recognizable measurements.';
     }
-    return {samples,events:gatewayEvents(value('gatewayLog'),value('clock'),wall ?? ts,firewall.host),
+    const dhcp=results.has('dhcp')&&!failures.dhcp?decodeDhcp(value('dhcp'),ts):undefined;
+    if (dhcp) {
+      for (const [source,result] of Object.entries(dhcp)) if (result.issue) failures[source]=result.issue;
+      delete failures.dhcp;
+    }
+    const events=gatewayEvents(value('gatewayLog'),value('clock'),wall ?? ts,firewall.host);
+    return {samples,events,dhcp,dhcpEvents:readDhcpEvents(value('dhcpLog'),value('clock'),wall ?? ts,firewall.host),
       arp:results.has('arp')&&!failures.arp?parseArp(value('arp')):undefined,failures};
   }
 }

@@ -64,6 +64,10 @@ export class Store {
       CREATE TABLE IF NOT EXISTS firewall_arp(
         mac TEXT PRIMARY KEY, ip TEXT NOT NULL, iface TEXT NOT NULL, checked INTEGER NOT NULL, firewall TEXT NOT NULL
       ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS firewall_dhcp(
+        firewall TEXT NOT NULL, source TEXT NOT NULL, checked INTEGER NOT NULL, backend TEXT NOT NULL, data TEXT NOT NULL,
+        PRIMARY KEY(firewall,source)
+      ) WITHOUT ROWID;
       PRAGMA foreign_keys=ON;
     `);
     this.insert = this.db.prepare(`INSERT OR REPLACE INTO samples VALUES(?,?,?,?,?,?,?)`);
@@ -152,6 +156,23 @@ export class Store {
   firewallArp(firewall,now=epoch()) {
     return new Map(this.db.prepare('SELECT mac,ip,iface,checked FROM firewall_arp WHERE firewall=? AND checked>=?').all(firewall,now-150)
       .map(row=>[row.mac,{...row,source:'pfSense ARP'}]));
+  }
+  saveFirewallDhcp(firewall,sources,known,checked) {
+    const save=this.db.prepare('INSERT OR REPLACE INTO firewall_dhcp VALUES(?,?,?,?,?)');
+    this.atomic(()=>{
+      for (const [source,result] of Object.entries(sources)) {
+        if (!result.issue) save.run(firewall,source,checked,result.backend,
+          JSON.stringify(result.rows.filter(row=>known.has(row.mac))));
+      }
+    });
+  }
+  firewallDhcp(firewall,now=epoch()) {
+    const data={leases:new Map(),reservations:new Map()};
+    for (const snapshot of this.db.prepare('SELECT * FROM firewall_dhcp WHERE firewall=? AND checked>=?').all(firewall,now-600)) {
+      const current=parseJson(snapshot.data,[]).filter(row=>snapshot.source!=='leases'||row.end>now);
+      data[snapshot.source]=Map.groupBy(current.map(row=>({...row,backend:snapshot.backend,checked:snapshot.checked})),row=>row.mac);
+    }
+    return data;
   }
   saveDns(resolver,results,ts=epoch()) {
     const write=this.db.prepare('INSERT OR REPLACE INTO client_dns VALUES(?,?,?,?,?)');

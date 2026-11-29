@@ -94,8 +94,9 @@ export class Collector {
     const resolver=this.config.dnsServer;
     const cached=this.store.dnsNames(resolver);
     const arp=this.store.firewallArp(this.config.firewall.host,ts);
+    const {leases}=this.store.firewallDhcp(this.config.firewall.host,ts);
     const needed=this.store.latestDevices().flatMap(row=>{
-      const {ip:address}=clientAddress(row,arp);
+      const {ip:address}=clientAddress(row,arp,leases);
       if (!lanAddress(address) || ts-row.ts>Math.max(300,2.5*this.config.intervals.client/1000)) return [];
       const result=cached.get(dnsIdentity(row.subject,address));
       if (result && ts-result.checked<(result.hostname?3600:300)) return [];
@@ -145,7 +146,7 @@ export class Collector {
         if (due.length) {
           for (const key of due) this.firewallNext[key]=now+pfIntervals[key];
           this.firewallBusy=true;
-          this.firewallPoll=this.runFirewall(due).finally(()=>{this.firewallBusy=false;});
+          this.firewallPoll=this.collectFirewall(due).finally(()=>{this.firewallBusy=false;});
           this.track(this.firewallPoll);
         }
       }
@@ -170,7 +171,13 @@ export class Collector {
     this.firewallController=new AbortController();
     this.firewallDecoder=new FirewallDecoder();
     for (const key of Object.keys(pfIntervals)) this.firewallNext[key]=Date.now();
-    this.store.db.exec("DELETE FROM collection WHERE source LIKE 'pf:%'; DELETE FROM firewall_arp");
+    this.store.db.exec("DELETE FROM collection WHERE source LIKE 'pf:%'; DELETE FROM firewall_arp; DELETE FROM firewall_dhcp");
+  }
+  async collectFirewall(groups) {
+    const signal=this.firewallController.signal;
+    const regular=groups.filter(group=>group!=='dhcp');
+    if (regular.length) await this.runFirewall(regular);
+    if (!signal.aborted && groups.includes('dhcp')) await this.runFirewall(['dhcp']);
   }
   async runFirewall(groups) {
     const signal=this.firewallController.signal;
@@ -180,15 +187,27 @@ export class Collector {
     try {
       results=await readFirewall(firewall,groups,signal);
     } catch(error) {
-      if (!signal.aborted) this.status('pf:ssh',ts,error.message);
+      if (!signal.aborted) {
+        const failed=groups.includes('dhcp')?['leases','reservations','dhcpLog']:['ssh'];
+        for (const key of failed) this.status('pf:'+key,ts,error.message);
+      }
       return;
     }
     if (signal.aborted) return;
-    const {samples,events,arp,failures}=this.firewallDecoder.decode(results,firewall,ts);
+    const {samples,events,arp,dhcp,dhcpEvents,failures}=this.firewallDecoder.decode(results,firewall,ts);
+    if (dhcp || dhcpEvents.length) {
+      const known=new Set([...this.store.devices().keys(),...this.store.latestDevices().map(row=>row.subject)]);
+      events.push(...dhcpEvents.filter(event=>known.has(event.subject)));
+      if (dhcp) this.store.saveFirewallDhcp(firewall.host,dhcp,known,ts);
+    }
     this.store.record(samples,events);
     if (arp) this.store.saveFirewallArp(firewall.host,arp,ts);
-    this.status('pf:ssh',ts);
-    for (const key of results.keys()) this.status('pf:'+key,ts,failures[key]);
+    if (!groups.includes('dhcp')) this.status('pf:ssh',ts);
+    for (const key of results.keys()) {
+      if (key==='dhcp') {
+        for (const source of ['leases','reservations']) this.status('pf:'+source,ts,failures[source] ?? failures.dhcp);
+      } else this.status('pf:'+key,ts,failures[key]);
+    }
   }
   async firewallDiagnostics(capture) {
     if (this.firewallDiagnosticsBusy) return {error:'A pfSense diagnostic check is already running.'};
@@ -199,13 +218,17 @@ export class Collector {
       const firewall=this.config.firewall;
       const results=await checkFirewall(firewall,signal);
       const ts=epoch();
-      const {failures}=new FirewallDecoder().decode(results,firewall,ts);
+      const {dhcp,failures}=new FirewallDecoder().decode(results,firewall,ts);
       if (capture && this.config.rawLimit) {
         const payload=Array.from(results,([key,{value}])=>
-          pfCommands[key][1]+'\n'+[failures[key],value].filter(Boolean).join('\n')).join('\n\n');
+          pfCommands[key][1]+'\n'+[failures[key],['dhcp','dhcpLog'].includes(key)?undefined:value].filter(Boolean).join('\n'))
+          .join('\n\n');
         this.store.record([],[],{ts,source:'pfSense',payload:Buffer.from(payload).subarray(0,this.config.rawLimit).toString('utf8')});
       }
-      return {checks:Array.from(results.keys(),key=>[pfCommands[key][1],failures[key] ?? '']),stored:capture && this.config.rawLimit>0};
+      const checks=Array.from(results.keys()).flatMap(key=>key==='dhcp'&&dhcp
+        ? [['DHCP leases',failures.leases ?? ''],['DHCP reservations',failures.reservations ?? '']]
+        : [[pfCommands[key][1],failures[key] ?? '']]);
+      return {checks,stored:capture && this.config.rawLimit>0};
     } catch(error) {
       return {error:signal.aborted?'The pfSense connection changed during the check.':error.message};
     } finally {

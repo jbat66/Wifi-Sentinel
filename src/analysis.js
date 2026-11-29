@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { epoch } from './metrics.js';
 import { dnsIdentity } from './dns.js';
+import { isDhcpEvent } from './dhcp.js';
 
 const identity = row => `${row.kind}|${row.subject}|${row.ap}|${row.band}`;
 const observationId=(...parts)=>createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -143,7 +144,8 @@ export function incidentAnalysis(store,incident,now=epoch()) {
     }
   }
   const events=store.eventList(previousStart,afterEnd,600);
-  const interesting=events.filter(e=>e.type!=='system-log' && relevantBand(incident,e));
+  const interesting=events.filter(e=>e.type!=='system-log' && relevantBand(incident,e)
+    && (!isDhcpEvent(e) || !incident.devices.length || incident.devices.includes(e.subject)));
   const factors=[];
   const covered=results.filter(r=>r.score>=1 && r.confidence!=='Insufficient');
   const busy=covered.find(r=>r.key==='busy' && r.change>0);

@@ -47,6 +47,8 @@ Use the **pfSense** menu for firewall load and state counts, interface traffic a
 
 Only `sudo -n /sbin/pfctl -si`, `sudo -n /sbin/pfctl -vvsI`, and `sudo -n /sbin/pfctl -st` use sudo. Checks report failures individually when output or permissions are unavailable. **Capture diagnostics** on the pfSense page stores a bounded snapshot under **Storage**, including routing, process, protocol, and PF details. The existing raw capture limit and retention apply.
 
+When pfSense can provide Kea or ISC DHCPv4 data to the SSH account, WiFi Sentinel fills in missing client hostnames and shows lease addresses, expiration times, and configured reservations on the client page. It uses a lease address when ASUS and ARP have no usable address. A reservation address is displayed separately, and neither a lease nor a reservation changes **Last seen**. Recent DHCP acknowledgments, rejections, declines, releases, and allocation failures for known clients appear in history when the SSH account can read the DHCP log. The collector exports only selected fields from the firewall, and no extra sudo commands are used.
+
 ## Operational checks
 
 - **Data collection** shows per-source errors and last successful samples. Temporary router connection failures are retried automatically.

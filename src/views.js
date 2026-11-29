@@ -5,6 +5,7 @@ import { firewallReady, routerReady } from './connection.js';
 import { lanAddress } from './config.js';
 import { dnsIdentity } from './dns.js';
 import { clientAddress, pfCommands, pfIntervals } from './pfsense.js';
+import { clientLease, isDhcpEvent } from './dhcp.js';
 
 export const escape = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const h=escape;
@@ -45,11 +46,13 @@ const tierInfo = 'Older data uses stored averages. Missing measurements appear a
 const sourceLabel=kind=>({firewall:'pfSense system',firewallVitals:'pfSense resources',firewallInterface:'pfSense traffic',
   firewallLink:'pfSense link state',firewallDisk:'pfSense disk',gateway:'pfSense gateways'})[kind]
   ?? kind[0].toUpperCase()+kind.slice(1);
-const pfLabel=source=>pfCommands[source.slice(3)]?.[1] ?? 'SSH connection';
+const dhcpSourceLabels={leases:'DHCP leases',reservations:'DHCP reservations'};
+const pfLabel=source=>dhcpSourceLabels[source.slice(3)] ?? pfCommands[source.slice(3)]?.[1] ?? 'SSH connection';
 const gatewayEvent=event=>['gateway-alarm','gateway-recovery'].includes(event.type);
 const freshness = (source,ctx,now=epoch()) => {
   const row=ctx.store.collection().find(r=>r.source===source);
-  const interval=source.startsWith('pf:')?pfIntervals[pfCommands[source.slice(3)]?.[0]]:ctx.config.intervals[source];
+  const pfSource=source.slice(3);
+  const interval=source.startsWith('pf:')?pfIntervals[dhcpSourceLabels[pfSource]?'dhcp':pfCommands[pfSource]?.[0]]:ctx.config.intervals[source];
   const limit=Math.max(90,(interval ?? 30000)*2.2/1000);
   return {row, ok:!!row?.succeeded && now-row.succeeded<=limit && !row.error};
 };
@@ -480,6 +483,7 @@ export function dashboard(ctx,params) {
   const devices=ctx.store.devices();
   const dns=ctx.store.dnsNames(ctx.config.dnsServer);
   const arp=ctx.store.firewallArp(ctx.config.firewall.host,now);
+  const {leases}=ctx.store.firewallDhcp(ctx.config.firewall.host,now);
   const affected=[...new Map([...weak,...hot].map(row=>[row.subject,row])).values()].slice(0,8);
   const latestEvents=ctx.store.eventList(now-3600,now,600)
     .filter(e=>gatewayEvent(e)||['driver-disconnect','disappearance','roam','band-change','backhaul-gap','radio-reset','dfs'].includes(e.type)).slice(0,6);
@@ -499,10 +503,13 @@ ${section('Incidents',`${incidentsList(ctx,ctx.store.incidents(),true)}<div clas
 ${section('AiMesh & backhaul',meshOverview(ctx,now))}
 ${ctx.config.firewall.host?section('pfSense firewall',`<p>${h(ctx.config.firewall.name)} · ${h(ctx.config.firewall.host)}</p>
   ${link('/pfsense','Firewall and gateway status','button')}`):''}
-${section('Clients to check',affected.length?table(['Device','AP and band','RSSI','Retries / packet'],affected.map(row=>[
-  link(detailUrl(row.subject),devices.get(row.subject)?.name || dns.get(dnsIdentity(row.subject,clientAddress(row,arp).ip))?.hostname || row.meta.name || row.subject),
-  h(`${row.meta.apName||row.ap} · ${row.band}`),h(fmt(row.values.rssi,'dBm')),h(fmt(row.values.retry,'',2)),
-])):empty('No current client readings crossed the signal or retry threshold.'))}
+${section('Clients to check',affected.length?table(['Device','AP and band','RSSI','Retries / packet'],affected.map(row=>{
+  const {ip}=clientAddress(row,arp,leases);
+  const name=devices.get(row.subject)?.name || dns.get(dnsIdentity(row.subject,ip))?.hostname
+    || clientLease(leases,row.subject,ip)?.hostname || row.meta.name || row.subject;
+  return [link(detailUrl(row.subject),name),h(`${row.meta.apName||row.ap} · ${row.band}`),
+    h(fmt(row.values.rssi,'dBm')),h(fmt(row.values.retry,'',2))];
+})):empty('No current client readings crossed the signal or retry threshold.'))}
 ${section('Active probes',activeProbes(ctx,probes),'span-two')}
 ${section('Recent observations',`<div class="action-row">${link(showIgnored?'/#recent-observations':'/?show=ignored#recent-observations',
   showIgnored?'Hide ignored observations':'Show ignored observations','button')}</div>
@@ -521,15 +528,23 @@ function visibleClients(ctx) {
   const current=new Map(latest.map(row=>[row.subject,row]));
   const now=epoch();
   const arp=ctx.store.firewallArp(ctx.config.firewall.host,now);
+  const dhcp=ctx.store.firewallDhcp(ctx.config.firewall.host,now);
   return [...new Set([...current.keys(),...saved.keys()])].map(mac=>{
     const row=current.get(mac);
-    const address=clientAddress(row ?? {subject:mac,meta:{}},arp);
-    return {mac,profile:saved.get(mac) ?? {},row,address,hostname:dns.get(dnsIdentity(mac,address.ip))?.hostname,
+    const address=clientAddress(row ?? {subject:mac,meta:{}},arp,dhcp.leases);
+    const lease=clientLease(dhcp.leases,mac,address.ip);
+    const reservation=clientLease(dhcp.reservations,mac,address.ip);
+    const dnsName=dns.get(dnsIdentity(mac,address.ip))?.hostname;
+    const hostname=dnsName || lease?.hostname || reservation?.hostname;
+    const hostnameSource=dnsName?'Reverse DNS':lease?.hostname?'pfSense DHCP lease':reservation?.hostname?'pfSense DHCP reservation':'';
+    return {mac,profile:saved.get(mac) ?? {},row,address,hostname,hostnameSource,
+      leases:dhcp.leases.get(mac) ?? [],reservations:dhcp.reservations.get(mac) ?? [],
       manufacturer:row?.meta.vendor?.trim(),lastSeen:row?.meta.lastSeen ?? row?.ts,
       active:!!row && now-(row.meta.lastSeen ?? row.ts)<=freshAge(ctx,'client',210)};
   });
 }
 const deviceLabel=record=>record.profile.name || record.hostname || record.row?.meta.name || record.mac;
+const addressSource=(address,zone)=>address.checked?`${address.source} · ${stamp(address.checked,zone)}`:'';
 export function clientProbePage(ctx,mac,error='',fields) {
   const record=visibleClients(ctx).find(client=>client.mac===mac);
   if (!record) return null;
@@ -565,7 +580,9 @@ export function clients(ctx,params) {
     return difference*(dir==='asc'?1:-1)||collation.compare(a.mac,b.mac);
   };
   const visible=all.filter(i=>(!ap || i.row?.ap===ap) && (attached!=='yes'||i.active) && (attached!=='no'||!i.active)
-    && (!needle || [deviceLabel(i),i.hostname,i.manufacturer,i.mac,i.address.ip,i.profile.location,i.profile.type].some(x=>x?.toLowerCase().includes(needle)))).sort(order);
+    && (!needle || [deviceLabel(i),i.hostname,i.manufacturer,i.mac,i.address.ip,i.profile.location,i.profile.type,
+      ...[...i.leases,...i.reservations].flatMap(row=>[row.ip,row.hostname,row.description]),
+    ].some(x=>x?.toLowerCase().includes(needle)))).sort(order);
   const names=apNames(ctx.store);
   const header=(key,label)=>({label,direction:sort===key?dir:'',href:query('/clients',{
     q:needle,ap,attached,sort:key,dir:sort===key?(dir==='asc'?'desc':'asc'):key==='last'?'desc':'asc',
@@ -583,13 +600,24 @@ ${section('Device roster',`<form class="filters" method="get" action="/clients">
     header('manufacturer','Manufacturer'),header('ap','Access point'),header('band','Band'),header('signal','Signal'),
     header('tx','TX PHY rate'),header('rx','RX PHY rate'),header('last','Last seen')],visible.map(i=>{
     const r=i.row,m=r?.meta,v=r?.values;
-    return [`${link(detailUrl(i.mac),deviceLabel(i))}<span class="cell-sub">${h([i.address.ip,i.address.checked?
-       `pfSense ARP · ${stamp(i.address.checked,ctx.config.zone)}`:'',i.profile.location].filter(Boolean).join(' · '))}</span>`,
-      h(i.hostname || '—'),h(i.mac),h(i.manufacturer || '—'),
+    return [`${link(detailUrl(i.mac),deviceLabel(i))}<span class="cell-sub">${h([i.address.ip,
+       addressSource(i.address,ctx.config.zone),i.profile.location].filter(Boolean).join(' · '))}</span>`,
+      `${h(i.hostname || '—')}${i.hostnameSource.startsWith('pfSense')?`<span class="cell-sub">${h(i.hostnameSource)}</span>`:''}`,
+      h(i.mac),h(i.manufacturer || '—'),
       m?`${h(m.apName || r.ap)}${i.active?'':`<span class="cell-sub">Last observed here</span>`}`:'—',
       h(r?.band || '—'),h(fmt(v?.rssi,'dBm')),h(fmt(v?.txRate,'Mbps')),h(fmt(v?.rxRate,'Mbps')),
       h(stamp(i.lastSeen,ctx.config.zone))];
   })):empty('No devices match these filters.')}`)}`);
+}
+function clientDhcp(ctx,record) {
+  const zone=ctx.config.zone;
+  const rows=[
+    ...record.leases.map(row=>['Lease',row.ip,row.hostname,row.iface || row.backend,row.start?stamp(row.start,zone):'',
+      row.end>=253402300799?'Never':stamp(row.end,zone)]),
+    ...record.reservations.map(row=>['Reservation',row.ip,row.hostname,row.iface || row.backend,row.description,'']),
+  ];
+  return rows.length?section('pfSense DHCP',table(['Type','IPv4 address','Hostname','Interface or server','Lease start or description','Lease expires'],
+    rows.map(row=>row.map(value=>h(value || '—'))))):'';
 }
 export function clientDetail(ctx,mac,params) {
   const record=visibleClients(ctx).find(r=>r.mac===mac);
@@ -611,8 +639,8 @@ export function clientDetail(ctx,mac,params) {
   const label=deviceLabel(record);
   const fields=['name','type','location','priority','notes'];
   const address=record.address;
-  return layout(ctx,label,'clients',`${top(label,[mac,address.ip,address.checked?
-    `pfSense ARP · ${stamp(address.checked,ctx.config.zone)}`:''].filter(Boolean).join(' · '),link('/clients','All clients','button'))}
+  return layout(ctx,label,'clients',`${top(label,[mac,address.ip,addressSource(address,ctx.config.zone)].filter(Boolean).join(' · '),
+    link('/clients','All clients','button'))}
 <div class="stats">${stat('Association',meta.apName || '—',r?`${r.band} · ${record.active?'Recently observed':'Last seen '+stamp(meta.lastSeen??r.ts,ctx.config.zone)}`:'Awaiting association')}${stat('Signal',fmt(v?.rssi,'dBm'),
   `Estimated SNR ${fmt(v?.snr,'dB')}`)}${stat('PHY link rates',fmt(v?.txRate,'Mbps'),`RX ${fmt(v?.rxRate,'Mbps')}`)}
   ${stat('Retries per packet',fmt(v?.retry,'',2),`${fmt(v?.txFail,'/s',2)} TX failures`)}</div>
@@ -623,12 +651,14 @@ ${section('Connection measurements',`<form class="filters" method="get">${rangeI
   ${chart(ctx,{rows:getSeries(ctx,'client',key,times.from,times.to,{subject:mac}),...times,unit,title:metricTitle,markers:marks,gap:100})}
   <p class="muted">${h([meta.iface,meta.auth,meta.protocol,meta.powerSave,meta.source].filter(Boolean).join(' · '))}</p>`)}
 ${section('Device settings',`<dl class="device-identity"><dt>Hostname</dt><dd>${h(record.hostname || '—')}</dd>
+  ${record.hostnameSource.startsWith('pfSense')?`<dt>Hostname source</dt><dd>${h(record.hostnameSource)}</dd>`:''}
   <dt>Manufacturer</dt><dd>${h(record.manufacturer || '—')}</dd></dl>
   <form class="stack" method="post" action="${detailUrl(mac)}">${token(ctx)}
   ${fields.map(field=>`<label>${h(field==='name'?'Friendly name':field[0].toUpperCase()+field.slice(1))}
     ${field==='notes'?`<textarea name="notes" maxlength="1000">${h(profile.notes)}</textarea>`
       :`<input name="${field}" value="${h(profile[field])}" maxlength="120">`}</label>`).join('')}
   <button class="primary">Save device</button></form>`)}
+${clientDhcp(ctx,record)}
 ${section('Active monitoring',`<div class="action-row">${link(`${detailUrl(mac)}/probe`,'Add probe','button')}</div>
 ${linked.length?activeProbes(ctx,linked):empty('No probes are linked to this client.')}
 ${pSeries.length?chart(ctx,{rows:pSeries,...times,unit:'ms',title:'Probe response time',markers:marks,gap:100}):''}
@@ -679,7 +709,7 @@ ${section(eventsRequested?'Connection and system events':title,`<form class="fil
     gap:times.range==='1y'?7200:times.range==='90d'?1200:freshAge(ctx,kind,65)})}
   <div class="panel-link">${link(query('/storage',{range:times.range,from:timeField(times.from,ctx.config.zone),to:timeField(times.to,ctx.config.zone)}),'Export data in this range','text-link')}</div>`)}
 ${eventsRequested?'':section('Recent network events',showEvents(ctx,ctx.store.eventList(times.from,times.to,500)
-  .filter(e=>gatewayEvent(e)||['roam','band-change','channel-change','dfs','backhaul-gap','backhaul-reconnect','radio-reset'].includes(e.type)).slice(0,40)))}`);
+  .filter(e=>gatewayEvent(e)||isDhcpEvent(e)||['roam','band-change','channel-change','dfs','backhaul-gap','backhaul-reconnect','radio-reset'].includes(e.type)).slice(0,40)))}`);
 }
 export function incidents(ctx) {
   const all=ctx.store.incidents();
