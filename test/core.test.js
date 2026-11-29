@@ -225,7 +225,7 @@ test('collects pfSense sections independently and decodes traffic, gateway histo
     dpinger:'monitor found',gateway:'WAN_DHCP 12000 2200 5\nWAN_FAIL 12000 200 100\nWARMING 0 0 0',
     gatewayLog:stamp+' fw dpinger 42 - - WAN_DHCP 1.2.3.4: Alarm latency 800ms loss 30%',
     arp:arp+'\n? (10.0.0.6) at (incomplete) on igc1',
-    dhcp:JSON.stringify({backend:'Kea',leases:{rows:[
+    dhcp:JSON.stringify({backend:'Kea',leases:{reader:'dhcp4.leases.2 + dhcp4.leases',rows:[
       {mac:'ac:84:c6:b6:c5:59',ip:'10.0.0.59',hostname:'Workshop-Sensor.',end:now+1800,start:now-1800},
       {mac:'AC:84:C6:B6:C5:58',ip:'10.0.0.58',hostname:'old',end:now-1},
     ]},reservations:{error:'The SSH user could not read the pfSense DHCP reservations.'}}),
@@ -257,6 +257,7 @@ test('collects pfSense sections independently and decodes traffic, gateway histo
   assert.equal(first.events[0].type,'gateway-alarm');
   assert.equal(first.events[0].ts,now-15);
   assert.equal(first.dhcp.leases.rows[0].hostname,'workshop-sensor');
+  assert.equal(first.dhcp.leases.reader,'dhcp4.leases.2 + dhcp4.leases');
   assert.equal(first.dhcp.leases.rows.length,1);
   assert.match(first.failures.reservations,/could not read/);
   assert.equal(first.dhcpEvents[0].type,'dhcp-ack');
@@ -494,6 +495,8 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     app.ctx.store.saveFirewallArp('10.0.0.1',[{mac:'02:00:00:00:00:A1',ip:'10.0.0.51',iface:'igc1'}],epoch());
     assert.match(await client.page('/clients?q=10.0.0.51'),/Sort test A[\s\S]*10\.0\.0\.51 · pfSense ARP/);
     assert.match(await client.page('/clients/02%3A00%3A00%3A00%3A00%3AA1'),/pfSense ARP/);
+    assert.match(await client.page('/clients/02%3A00%3A00%3A00%3A00%3AA1'),
+      /No current DHCP lease or reservation matches this MAC address/);
     assert.match(await client.page('/clients/02%3A00%3A00%3A00%3A00%3AA1/probe'),/name="probe_0_host" value="10\.0\.0\.51"/);
     const offlineMac='02:00:00:00:00:A2';
     const checked=epoch();

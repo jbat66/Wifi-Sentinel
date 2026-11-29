@@ -179,6 +179,9 @@ export class Collector {
     if (regular.length) await this.runFirewall(regular);
     if (!signal.aborted && groups.includes('dhcp')) await this.runFirewall(['dhcp']);
   }
+  knownClientMacs() {
+    return new Set([...this.store.devices().keys(),...this.store.latestDevices().map(row=>row.subject)]);
+  }
   async runFirewall(groups) {
     const signal=this.firewallController.signal;
     const firewall=this.config.firewall;
@@ -196,7 +199,7 @@ export class Collector {
     if (signal.aborted) return;
     const {samples,events,arp,dhcp,dhcpEvents,failures}=this.firewallDecoder.decode(results,firewall,ts);
     if (dhcp || dhcpEvents.length) {
-      const known=new Set([...this.store.devices().keys(),...this.store.latestDevices().map(row=>row.subject)]);
+      const known=this.knownClientMacs();
       events.push(...dhcpEvents.filter(event=>known.has(event.subject)));
       if (dhcp) this.store.saveFirewallDhcp(firewall.host,dhcp,known,ts);
     }
@@ -217,17 +220,27 @@ export class Collector {
       if (this.firewallBusy) await this.firewallPoll;
       const firewall=this.config.firewall;
       const results=await checkFirewall(firewall,signal);
+      if (signal.aborted) return {error:'The pfSense connection changed during the check.'};
       const ts=epoch();
       const {dhcp,failures}=new FirewallDecoder().decode(results,firewall,ts);
+      const known=dhcp?this.knownClientMacs():null;
+      if (dhcp) {
+        this.store.saveFirewallDhcp(firewall.host,dhcp,known,ts);
+        for (const [name,result] of Object.entries(dhcp)) this.status('pf:'+name,ts,result.issue);
+      }
       if (capture && this.config.rawLimit) {
         const payload=Array.from(results,([key,{value}])=>
           pfCommands[key][1]+'\n'+[failures[key],['dhcp','dhcpLog'].includes(key)?undefined:value].filter(Boolean).join('\n'))
           .join('\n\n');
         this.store.record([],[],{ts,source:'pfSense',payload:Buffer.from(payload).subarray(0,this.config.rawLimit).toString('utf8')});
       }
-      const checks=Array.from(results.keys()).flatMap(key=>key==='dhcp'&&dhcp
-        ? [['DHCP leases',failures.leases ?? ''],['DHCP reservations',failures.reservations ?? '']]
-        : [[pfCommands[key][1],failures[key] ?? '']]);
+      const checks=Array.from(results.keys()).flatMap(key=>{
+        if (key!=='dhcp' || !dhcp) return [[pfCommands[key][1],failures[key] ?? '']];
+        return Object.entries(dhcp).map(([name,result])=>{
+          const detail=result.rows?`${result.reader || result.backend} · ${result.rows.length} read · ${result.rows.filter(row=>known.has(row.mac)).length} matched to known clients`:'';
+          return [name==='leases'?'DHCP leases':'DHCP reservations',result.issue,detail];
+        });
+      });
       return {checks,stored:capture && this.config.rawLimit>0};
     } catch(error) {
       return {error:signal.aborted?'The pfSense connection changed during the check.':error.message};

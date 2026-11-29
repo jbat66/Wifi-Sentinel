@@ -31,7 +31,7 @@ function keaSocketLeases() {
     $json = is_string($response) && !$timedOut ? json_decode($response, true) : null;
     $result = $json[0] ?? $json;
     if (($result['result'] ?? null) === 3) {
-        return ['rows' => []];
+        return ['rows' => [], 'reader' => 'Kea socket'];
     }
     if (($result['result'] ?? null) !== 0 || !is_array($result['arguments']['leases'] ?? null)) {
         return ['error' => 'Kea did not return a usable IPv4 lease list.'];
@@ -49,7 +49,7 @@ function keaSocketLeases() {
             $rows[] = $row;
         }
     }
-    return ['rows' => $rows];
+    return ['rows' => $rows, 'reader' => 'Kea socket'];
 }
 
 const KEA_LEASE_FILE = '/var/db/kea/dhcp4.leases';
@@ -103,6 +103,7 @@ function keaFileLeases($base, $sudo = false) {
     }
     $paths = isset($snapshot['file']) ? [$completed, $base] : [$base . '.2', $base . '.1', $base];
     $rows = [];
+    $files = [];
     foreach ($paths as $path) {
         $opened = $path === $completed ? $snapshot : openKeaFile($path, $sudo);
         if (isset($opened['error'])) {
@@ -115,6 +116,7 @@ function keaFileLeases($base, $sudo = false) {
             continue;
         }
         $file = $opened['file'];
+        $files[] = basename($path);
         $stat = fstat($file);
         if (!$stat || $stat['size'] > KEA_FILE_LIMIT) {
             fclose($file);
@@ -155,7 +157,7 @@ function keaFileLeases($base, $sudo = false) {
         }
         fclose($file);
     }
-    return ['rows' => array_values($rows)];
+    return ['rows' => array_values($rows), 'reader' => implode(' + ', $files)];
 }
 
 function keaLeases() {
@@ -226,7 +228,7 @@ function iscLeases() {
         }
     }
     fclose($file);
-    return ['rows' => array_values($rows)];
+    return ['rows' => array_values($rows), 'reader' => 'ISC lease file'];
 }
 
 function reservations($config) {

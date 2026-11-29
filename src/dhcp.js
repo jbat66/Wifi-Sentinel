@@ -25,7 +25,7 @@ export function decodeDhcp(output,now) {
         description:cleanText(row.description,200),start:Number.isSafeInteger(row.start)?row.start:0,
         end:Number.isSafeInteger(row.end)?row.end:0});
     }
-    return [source,{backend,rows,issue:''}];
+    return [source,{backend,rows,reader:cleanText(result.reader,160),issue:''}];
   }));
 }
 

@@ -167,8 +167,9 @@ ${error?`<p class="form-message" role="alert">${h(error)} Private key fields are
 function firewallCheckResults(result) {
   if (!result) return '';
   if (result.error) return `<p class="form-message" role="alert">${h(result.error)}</p>`;
-  return table(['Check','Result'],result.checks.map(([label,error])=>[
-    h(label),error?`${pill('Degraded','warn')}<span class="cell-sub">${h(error)}</span>`:pill('Succeeded','good'),
+  return table(['Check','Result'],result.checks.map(([label,error,detail])=>[
+    h(label),`${error?pill('Degraded','warn'):pill('Succeeded','good')}
+    ${error||detail?`<span class="cell-sub">${h(error||detail)}</span>`:''}`,
   ]));
 }
 export function firewallSettingsPage(ctx,{saved,error,fields,test}={}) {
@@ -633,8 +634,13 @@ function clientDhcp(ctx,record) {
       row.end>=253402300799?'Never':stamp(row.end,zone)]),
     ...record.reservations.map(row=>['Reservation',row.ip,row.hostname,row.iface || row.backend,row.description,'']),
   ];
-  return rows.length?section('pfSense DHCP',table(['Type','IPv4 address','Hostname','Interface or server','Lease start or description','Lease expires'],
-    rows.map(row=>row.map(value=>h(value || '—'))))):'';
+  if (rows.length) return section('pfSense DHCP',table(['Type','IPv4 address','Hostname','Interface or server','Lease start or description','Lease expires'],
+    rows.map(row=>row.map(value=>h(value || '—')))));
+  if (!ctx.config.firewall.host) return '';
+  const last=ctx.store.collection().find(row=>row.source==='pf:leases');
+  return section('pfSense DHCP',`${empty('No current DHCP lease or reservation matches this MAC address.')}
+    ${last?.error?`<p class="muted">Last lease check · ${h(last.error)}</p>`:''}
+    ${last?.succeeded?`<p class="muted">Last successful lease collection · ${h(stamp(last.succeeded,zone))}</p>`:''}`);
 }
 export function clientDetail(ctx,mac,params) {
   const record=visibleClients(ctx).find(r=>r.mac===mac);
