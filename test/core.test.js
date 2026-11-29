@@ -446,13 +446,23 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     assert.match(signals,/Signal fixture good[\s\S]*ASUS inventory label[\s\S]*signal-good">-67 dBm<span class="signal-label">, Good/);
     assert.match(signals,/Signal fixture missing[\s\S]*Locally Created MAC/);
     assert.equal([...namesIn(signals).matchAll(/class="signal-reading /g)].length,3);
-    assert.match(await client.page('/clients/80%3AB9%3A89%3AC4%3A01%3A94'),/<dt>Manufacturer<\/dt><dd>Apple, Inc\.<\/dd>/);
     const chartDevice='/clients/80%3AB9%3A89%3AC4%3A01%3A94';
+    const signalDetail=await client.page(chartDevice);
+    assert.match(signalDetail,/<dt>Manufacturer<\/dt><dd>Apple, Inc\.<\/dd>/);
+    assert.match(signalDetail,/Signal<\/span><strong><span class="signal-reading signal-weak">-79 dBm/);
+    const better=signalDetail.match(/<text x="(\d+)" y="(\d+)">Better<\/text>/);
+    const worse=signalDetail.match(/<text x="(\d+)" y="(\d+)">Worse<\/text>/);
+    const gridEnd=signalDetail.match(/x2="(\d+)"[^>]*class="gridline"/);
+    assert.ok(better && worse && gridEnd);
+    assert.equal(better[1],worse[1]);
+    assert.ok(Number(better[1])>Number(gridEnd[1]));
+    assert.ok(Number(better[2])<Number(worse[2]));
     app.ctx.store.record([45,90,5400,129600].map((age,i)=>({
       ts:epoch()-100*(4-i),kind:'client',subject:appleMac,values:{age,txRate:2050+i*37,rxRate:1320+i*13},
     })));
     for (const metric of ['txRate','rxRate']) {
       const page=await client.page(chartDevice+'?metric='+metric);
+      assert.doesNotMatch(page,/>Better<\/text>|>Worse<\/text>/);
       const tick=page.match(/<text x="(\d+)" y="[^"]+" text-anchor="end">([\d,.]+ Mbps)<\/text>/);
       assert.ok(tick);
       assert.ok(Number(tick[1])>=tick[2].length*10);

@@ -253,7 +253,7 @@ function stat(label,value,caption,style='',href='') {
 }
 const palette=['#087d69','#5167bd','#b75934','#147f9c','#873d7b','#667d25','#9a7018','#647084'];
 const seriesKey = row => `${row.subject}|${row.ap}|${row.band}`;
-function chart(ctx,{rows,from,to,unit='',title,markers=[],summary='',gap=50,min,max,duration=false}) {
+function chart(ctx,{rows,from,to,unit='',title,markers=[],summary='',gap=50,min,max,duration=false,signalDirection=false}) {
   if (!rows.length && !markers.length) return `<div class="chart-empty">${empty('No measurements in this time range.')}</div>`;
   const all = rows.map(r=>r.y);
   const floor=min ?? (all.length?Math.min(...all):0);
@@ -264,7 +264,8 @@ function chart(ctx,{rows,from,to,unit='',title,markers=[],summary='',gap=50,min,
   const tickValues=Array.from({length:5},(_,i)=>lo+(hi-lo)*i/4);
   const tickLabels=tickValues.map(value=>formatValue(value,1));
   const left=Math.max(63,Math.max(...tickLabels.map(label=>label.length))*10+16);
-  const [topY,width,height]=[15,876-left,175];
+  const right=signalDirection?824:876;
+  const [topY,width,height]=[15,right-left,175];
   const x=ts=>left+(Math.min(to,Math.max(from,ts))-from)/(to-from||1)*width;
   const y=v=>topY+height-(Math.min(hi,Math.max(lo,v))-lo)/(hi-lo||1)*height;
   const timeFormat=new Intl.DateTimeFormat('en-US',to-from>86400?{
@@ -316,8 +317,11 @@ function chart(ctx,{rows,from,to,unit='',title,markers=[],summary='',gap=50,min,
       <line x1="${pos}" y1="${topY}" x2="${pos}" y2="${topY+height}" stroke="#b75031" stroke-dasharray="5 5"/>
       <rect x="${pos-7}" y="${topY}" width="14" height="16" rx="3" fill="#b75031"/></a>`;
   }).join('');
-  return `<figure class="chart"><div class="chart-body"><svg viewBox="0 0 894 228" role="img" aria-label="${h(title)}">
-    ${ticks}${shade}${brands.map(b=>b.plots).join('')}${brands.map(b=>b.points).join('')}${marks}</svg></div>
+  const direction=signalDirection?`<text x="${right+10}" y="${topY+4}">Better</text>
+    <text x="${right+10}" y="${topY+height+4}">Worse</text>`:'';
+  const accessibleTitle=signalDirection?`${title}. Better signal at the top, worse signal at the bottom.`:title;
+  return `<figure class="chart"><div class="chart-body"><svg viewBox="0 0 894 228" role="img" aria-label="${h(accessibleTitle)}">
+    ${ticks}${direction}${shade}${brands.map(b=>b.plots).join('')}${brands.map(b=>b.points).join('')}${marks}</svg></div>
     <figcaption>${brands.map((b,i)=>`<span><i class="swatch swatch-${i}"></i>${h(b.name)}</span>`).join('')}
     ${relevant.length?'<span><i class="swatch incident-swatch"></i>Incident</span>':''}</figcaption>
     ${summary?`<p class="muted chart-note">${h(summary)}</p>`:''}</figure>`;
@@ -664,15 +668,17 @@ export function clientDetail(ctx,mac,params) {
   const address=record.address;
   return layout(ctx,label,'clients',`${top(label,[mac,address.ip,addressSource(address,ctx.config.zone)].filter(Boolean).join(' · '),
     link('/clients','All clients','button'))}
-<div class="stats">${stat('Association',meta.apName || '—',r?`${r.band} · ${record.active?'Recently observed':'Last seen '+stamp(meta.lastSeen??r.ts,ctx.config.zone)}`:'Awaiting association')}${stat('Signal',fmt(v?.rssi,'dBm'),
-  `Estimated SNR ${fmt(v?.snr,'dB')}`)}${stat('PHY link rates',fmt(v?.txRate,'Mbps'),`RX ${fmt(v?.rxRate,'Mbps')}`)}
+<div class="stats">${stat('Association',meta.apName || '—',r?`${r.band} · ${record.active?'Recently observed':'Last seen '+stamp(meta.lastSeen??r.ts,ctx.config.zone)}`:'Awaiting association')}
+  <div class="stat"><span class="stat-label">Signal</span><strong>${signalReading(v?.rssi,ctx.config.thresholds.weak)}</strong>
+    <span class="stat-foot">Estimated SNR ${h(fmt(v?.snr,'dB'))}</span></div>
+  ${stat('PHY link rates',fmt(v?.txRate,'Mbps'),`RX ${fmt(v?.rxRate,'Mbps')}`)}
   ${stat('Retries per packet',fmt(v?.retry,'',2),`${fmt(v?.txFail,'/s',2)} TX failures`)}</div>
 <div class="dashboard-grid">
 ${section('Connection measurements',`<form class="filters" method="get">${rangeInputs(ctx,times)}<label>Measurement<select name="metric">
   ${Object.entries(metrics.client).map(([m,[l]])=>option(m,l,key)).join('')}</select></label><button>Apply</button></form>
   ${times.error?`<p class="form-message" role="alert">${h(times.error)}</p>`:''}
   ${chart(ctx,{rows:getSeries(ctx,'client',key,times.from,times.to,{subject:mac}),...times,unit,
-    title:metricTitle,markers:marks,gap:100,duration:key==='age'})}
+    title:metricTitle,markers:marks,gap:100,duration:key==='age',signalDirection:key==='rssi'})}
   <p class="muted">${h([meta.iface,meta.auth,meta.protocol,meta.powerSave,meta.source].filter(Boolean).join(' · '))}</p>`)}
 ${section('Device settings',`<dl class="device-identity"><dt>Hostname</dt><dd>${h(record.hostname || '—')}</dd>
   ${record.hostnameSource.startsWith('pfSense')?`<dt>Hostname source</dt><dd>${h(record.hostnameSource)}</dd>`:''}
