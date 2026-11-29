@@ -40,3 +40,15 @@ Thresholds, intervals, retention, and incident context windows are configurable.
 - **Data collection** shows per-source errors and last successful samples. Temporary router connection failures are retried automatically.
 - **Storage** shows export ranges, retention, backups, and recent raw captures. See the [restore procedure](docs/unraid.md#restore) when replacing a database.
 - Keep the dashboard on a trusted LAN or VPN. Use TLS at a reverse proxy if the browser traffic traverses a network you do not trust.
+
+## Versions and releases
+
+WiFi Sentinel follows [PrintWatcher’s version and tag convention](https://github.com/jbat66/PrintWatcher#unraid). The [VERSION](VERSION) file records `vYYYY.MM.DD.I`. Use the date in `America/Denver`, start the release index `I` at `1` each day, and increment it for each release on that date.
+
+Update `VERSION` with the release changes and commit them. Create a matching annotated tag on that commit and push it with `main`. The tag workflow checks that the tag is annotated and matches `VERSION`, runs the tests, and publishes a [GitHub release](https://github.com/jbat66/Wifi-Sentinel/releases).
+
+```sh
+version=$(cat VERSION)
+git tag -a "$version" -m "Release $version"
+git push --atomic origin main "refs/tags/$version"
+```
