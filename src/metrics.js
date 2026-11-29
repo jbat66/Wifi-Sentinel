@@ -42,7 +42,7 @@ export const metrics = {
     load15:['pfSense load average (15m)',''],states:['Active PF states',''],
   },
   firewallVitals: {
-    temperature:['Hottest CPU core','°C'],
+    temperature:['Hottest CPU core','°C'],acpiTemperature:['Hottest ACPI thermal zone','°C'],
     cpu:['pfSense CPU usage','%'],memFree:['Free memory','MiB'],swapIns:['Swap pager page-ins since boot',''],
     mbufsInUse:['Network buffers in use',''],mbufMemory:['Network buffer memory in use','KiB'],
   },

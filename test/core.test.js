@@ -231,6 +231,7 @@ test('collects pfSense sections independently and decodes traffic, gateway histo
   assert.equal(find(first,'firewallVitals','10.0.0.1').cpu,16);
   assert.equal(find(first,'firewallVitals','10.0.0.1').memFree,620);
   assert.equal(find(first,'firewallVitals','10.0.0.1').temperature,42);
+  assert.equal(find(first,'firewallVitals','10.0.0.1').acpiTemperature,undefined);
   assert.deepEqual(find(first,'gateway','WAN_DHCP'),{latency:12,variation:2.2,loss:5});
   assert.equal(find(first,'gateway','WAN_FAIL').latency,undefined);
   assert.equal(find(first,'gateway','WARMING'),undefined);
@@ -239,8 +240,12 @@ test('collects pfSense sections independently and decodes traffic, gateway histo
   assert.equal(find(first,'firewallInterface','igc0').txMbps,undefined);
   assert.equal(find(first,'firewallInterface','lo0').txBytes,200);
   raw.traffic=traffic(4000,30009000);
+  raw.thermal='dev.cpu.0.freq: 1600\nhw.acpi.thermal.tz0.temperature: 26.9C';
   const second=decode.decode(await readFirewall(firewall,groups,undefined,transport),firewall,now+30);
   assert.equal(find(second,'firewallInterface','igc0').txMbps,8);
+  assert.equal(find(second,'firewallVitals','10.0.0.1').acpiTemperature,26.9);
+  assert.equal(find(second,'firewallVitals','10.0.0.1').temperature,undefined);
+  assert.equal(second.failures.thermal,undefined);
   raw.boot='{ sec = 1800000031, usec = 0 }';
   const reboot=decode.decode(await readFirewall(firewall,groups,undefined,transport),firewall,now+60);
   assert.equal(find(reboot,'firewallInterface','igc0').txMbps,undefined);
@@ -407,8 +412,12 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     assert.match(await client.page('/clients?q=10.0.0.51'),/Sort test A[\s\S]*10\.0\.0\.51 · pfSense ARP/);
     assert.match(await client.page('/clients/02%3A00%3A00%3A00%3A00%3AA1'),/pfSense ARP/);
     assert.match(await client.page('/clients/02%3A00%3A00%3A00%3A00%3AA1/probe'),/name="probe_0_host" value="10\.0\.0\.51"/);
-    app.ctx.store.record([{ts:epoch()-1,kind:'gateway',subject:'WAN_DHCP',ap:'10.0.0.1',values:{latency:12,loss:5}}]);
-    assert.match(await client.page('/pfsense'),/WAN_DHCP[\s\S]*12 ms/);
+    app.ctx.store.record([{ts:epoch()-1,kind:'gateway',subject:'WAN_DHCP',ap:'10.0.0.1',values:{latency:12,loss:5}},
+      {ts:epoch()-1,kind:'firewallVitals',subject:'10.0.0.1',ap:'10.0.0.1',values:{acpiTemperature:26.9}}]);
+    const firewallPage=await client.page('/pfsense');
+    assert.match(firewallPage,/WAN_DHCP[\s\S]*12 ms/);
+    assert.match(firewallPage,/>ACPI temperature<\/span><strong>26\.9 °C</);
+    assert.match(firewallPage,/metric=acpiTemperature/);
     assert.match(await client.page('/history?kind=gateway&metric=loss&subject=WAN_DHCP&ap=10.0.0.1'),/WAN_DHCP/);
     assert.equal((await submit('/pfsense/test',{},'invalid')).status,400);
     assert.match(await (await submit('/pfsense/test',{})).text(),/Configure pfSense in live mode/);

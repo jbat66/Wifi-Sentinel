@@ -197,6 +197,7 @@ export function firewallPage(ctx,{capture}={}) {
   const history=(kind,metric,subject,label)=>link(query('/history',{kind,metric,subject,ap:firewall.host}),label,'text-link');
   const syst=Object.assign({},...['firewall','firewallVitals'].flatMap(kind=>rows(kind))
     .filter(row=>now-row.ts<450).map(row=>row.values));
+  const useAcpi=syst.temperature===undefined && syst.acpiTemperature!==undefined;
   const links=new Map(rows('firewallLink').filter(row=>now-row.ts<450).map(row=>[row.subject,row.values.up]));
   const status=ctx.store.collection().filter(row=>row.source.startsWith('pf:'));
   const diagnosticForm=firewallReady(ctx.config)&&ctx.config.mode==='live'&&ctx.config.rawLimit
@@ -206,12 +207,13 @@ export function firewallPage(ctx,{capture}={}) {
 ${capture?section('Diagnostic capture',`${capture.stored?'<p class="notice" role="status">Capture saved under Storage.</p>':''}
  ${capture.stored?link('/storage','Open Storage','button'):''}${firewallCheckResults(capture)}`):''}
 <div class="stats">${stat('CPU load (1m)',fmt(syst.load1),'Load average')}
-${stat('CPU temperature',fmt(syst.temperature,'°C'),'Hottest core')}
+${useAcpi?stat('ACPI temperature',fmt(syst.acpiTemperature,'°C'),'Hottest thermal zone'):
+  stat('CPU temperature',fmt(syst.temperature,'°C'),'Hottest core')}
 ${stat('PF states',fmt(syst.states),'Active entries')}
 ${stat('Free memory',fmt(syst.memFree,'MiB'),'Latest sample')}</div>
 <div class="dashboard-grid">
 ${section('System measurements',`<div class="action-row">${[['firewall','load1','CPU load'],['firewall','uptime','Uptime'],
- ['firewallVitals','cpu','CPU usage'],['firewallVitals','temperature','Temperature'],['firewallVitals','memFree','Memory'],
+ ['firewallVitals','cpu','CPU usage'],['firewallVitals',useAcpi?'acpiTemperature':'temperature','Temperature'],['firewallVitals','memFree','Memory'],
  ['firewall','states','Firewall states'],['firewallVitals','mbufsInUse','Network buffers']]
  .map(([kind,metric,label])=>history(kind,metric,firewall.host,label)).join(' ')}</div>`)}
 ${section('Gateways',rows('gateway').length?table(['Gateway','Round-trip time','Variation','Loss','Last read'],

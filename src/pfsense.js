@@ -25,7 +25,12 @@ export const pfCommands={
   ].join('\n')],
   gatewayLog:['fast','Gateway alarm log','tail -n 100 /var/log/gateways.log'],
   arp:['arp','ARP table','arp -an'],
-  thermal:['detail','CPU temperature','sysctl dev.cpu'],
+  thermal:['detail','Temperature sensors',[
+    'status=1',
+    'if sysctl dev.cpu; then status=0; fi',
+    'if sysctl hw.acpi.thermal; then status=0; fi',
+    'exit "$status"',
+  ].join('\n')],
   memory:['detail','Memory statistics','vmstat -s'],
   performance:['detail','System performance','vmstat 1 2'],
   interface:['detail','Network interfaces','ifconfig -a'],
@@ -168,7 +173,10 @@ export class FirewallDecoder {
     const stats=value('pf');
     const stateCount=count(stats,/^\s*current entries\s+([\d,]+)\s*$/im);
     const traffic=interfaceCounters(value('traffic'));
-    const temperatures=[...value('thermal').matchAll(/^dev\.cpu\.\d+\.temperature:\s*(-?[\d.]+)C\s*$/gm)].map(m=>Number(m[1]));
+    const thermal=value('thermal');
+    const temperatures=[...thermal.matchAll(/^dev\.cpu\.\d+\.temperature:[ \t]*(-?\d+(?:\.\d+)?)C[ \t]*$/gm)].map(m=>Number(m[1]));
+    const acpiTemperatures=[...thermal.matchAll(/^hw\.acpi\.thermal\.tz\d+\.temperature:[ \t]*(-?\d+(?:\.\d+)?)C[ \t]*$/gm)]
+      .map(m=>Number(m[1]));
     const vmLines=value('performance').trim().split('\n');
     const vmHeader=vmLines.find(line=>/\bus\s+sy\s+id\b/.test(line))?.trim().split(/\s+/);
     const vm=vmLines.filter(line=>/^\s*\d+\s+\d+\s+\d+\s/.test(line));
@@ -182,6 +190,7 @@ export class FirewallDecoder {
     },{name:firewall.name});
     add('firewallVitals',firewall.host,{
       temperature:temperatures.length?Math.max(...temperatures):undefined,
+      acpiTemperature:acpiTemperatures.length?Math.max(...acpiTemperatures):undefined,
       cpu:Number.isFinite(idle)&&idle>=0&&idle<=100?100-idle:undefined,
       memFree:freeMemory?Number(freeMemory[1])*({'':1/1024,K:1/1024,M:1,G:1024}[freeMemory[2].toUpperCase()]):undefined,
       swapIns:count(value('memory'),/^\s*([\d,]+)\s+swap pager pageins\b/im),
@@ -220,7 +229,8 @@ export class FirewallDecoder {
     }
     if (results.has('gateway') && !failures.gateway && !gateways) failures.gateway='Gateway monitors are still gathering measurements.';
     for (const [key,valid] of Object.entries({boot:Number.isFinite(boot),load:Number.isFinite(load[0]),
-      thermal:temperatures.length>0,traffic:traffic.size>0,pf:Number.isFinite(stateCount),performance:Number.isFinite(idle)})) {
+      thermal:temperatures.length>0 || acpiTemperatures.length>0,
+      traffic:traffic.size>0,pf:Number.isFinite(stateCount),performance:Number.isFinite(idle)})) {
       if (results.has(key) && !failures[key] && !valid) failures[key]='The response did not contain recognizable measurements.';
     }
     return {samples,events:gatewayEvents(value('gatewayLog'),value('clock'),wall ?? ts,firewall.host),
