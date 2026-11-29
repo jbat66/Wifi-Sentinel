@@ -2,6 +2,7 @@ import { bands, epoch, metrics, severities, symptoms } from './metrics.js';
 import { incidentAnalysis, observations } from './analysis.js';
 import { readTime, stamp, timeField } from './time.js';
 import { routerReady } from './connection.js';
+import { lanAddress } from './config.js';
 import { dnsIdentity } from './dns.js';
 
 export const escape = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
@@ -13,6 +14,7 @@ const symbol = (name) => {
     overview:'M3 10h7V3H3zm11 11h7v-8h-7zm-11 0h7v-7H3zm11-18v6h7V3z',
     history:'M3 3v18h18M7 15l4-5 4 3 5-7',
     clients:'M4 4h16v11H4zm4 16h8m-4-5v5',
+    probes:'M3 12h4l3-7 4 14 3-7h4',
     incidents:'M12 3 2 20h20zm0 6v5m0 3v.1',
     storage:'M3 6c0-2 4-3 9-3s9 1 9 3-4 3-9 3-9-1-9-3v12c0 2 4 3 9 3s9-1 9-3V6M3 12c0 2 4 3 9 3s9-1 9-3',
     report:'M12 5v14M5 12h14',
@@ -63,7 +65,7 @@ function documentHead(title) {
 export function layout(ctx,title,tab,content) {
   const status=statusText(ctx);
   const nav=[['overview','Overview','/'],['history','History','/history'],['clients','Clients','/clients'],
-    ['incidents','Incidents','/incidents'],['storage','Storage','/storage']];
+    ['probes','Probes','/probes'],['incidents','Incidents','/incidents'],['storage','Storage','/storage']];
   return `${documentHead(title)}
 <body><aside class="rail"><a href="/" class="brand"><img src="/icon-192.png" alt="" width="37" height="37"><strong>WiFi Sentinel</strong></a>
 <nav aria-label="Main navigation">${nav.map(([key,name,path])=>`<a href="${path}"${tab===key?' aria-current="page"':''}>${symbol(key)}${h(name)}</a>`).join('')}</nav>
@@ -87,19 +89,24 @@ ${setup?'<label>Confirm password<input type="password" name="confirm" autocomple
 <button class="primary">${title}</button></form>
 <div class="account-version">${h(ctx.version)}</div></main></body></html>`;
 }
-function probeFields(index,probe={},result) {
+function probeDraft(fields,index) {
+  return Object.fromEntries(['label','host','method','group','port','path','mac','enabled'].map(key=>[
+    key,key==='enabled'?fields.get(`probe_${index}_${key}`)==='1':fields.get(`probe_${index}_${key}`),
+  ]));
+}
+function probeFields(index,probe={},result,linkedClient=false) {
   const name=key=>`probe_${index}_${key}`;
   const input=(key,label,attrs='')=>`<label>${label}<input name="${name(key)}" value="${h(probe[key])}" ${attrs}></label>`;
   return `<fieldset class="probe-row"><legend>${h(probe.label || 'Probe')}</legend>
 ${result?`<p class="probe-result">${pill(result.status,result.tone)} <span>${h(result.detail)}</span></p>`:''}
-<div class="settings-fields">${input('label','Label','maxlength="60"')}${input('host','IP address','placeholder="192.168.1.10" maxlength="15"')}
+<div class="settings-fields">${input('label','Label',`maxlength="60"${linkedClient?' required':''}`)}${input('host','IP address',`placeholder="192.168.1.10" maxlength="15"${linkedClient?' required':''}`)}
 <label>Method<select name="${name('method')}">${['icmp','tcp','http','https','rtsp'].map(m=>option(m,m.toUpperCase(),probe.method ?? 'icmp')).join('')}</select></label>
 <label>Connection<select name="${name('group')}">${['other','wired','wireless'].map(g=>option(g,g[0].toUpperCase()+g.slice(1),probe.group ?? 'other')).join('')}</select></label>
 ${input('port','Port','type="number" min="1" max="65535" placeholder="Default for method"')}
 ${input('path','HTTP or RTSP path','maxlength="300" placeholder="/"')}
-${input('mac','Device MAC (optional)','maxlength="17"')}</div>
+${linkedClient?input('mac','Linked device MAC','readonly'):input('mac','Device MAC (optional)','maxlength="17"')}</div>
 <div class="probe-actions">${checkbox(name('enabled'),'1','Enabled',probe.enabled!==false)}
-<button type="button" data-remove-probe>Remove probe</button></div></fieldset>`;
+${linkedClient?'':'<button type="button" data-remove-probe>Remove probe</button>'}</div></fieldset>`;
 }
 export function settingsPage(ctx,error='',saved=false,fields) {
   const router=ctx.config.router;
@@ -109,9 +116,7 @@ export function settingsPage(ctx,error='',saved=false,fields) {
   const results=probeResults(ctx);
   if (fields) {
     const indexes=[...new Set([...fields.keys()].map(k=>/^probe_(\d{1,3})_label$/.exec(k)?.[1]).filter(Boolean))].slice(0,40);
-    probes=indexes.map(index=>Object.fromEntries(['label','host','method','group','port','path','mac','enabled'].map(key=>[
-      key,key==='enabled'?fields.get(`probe_${index}_${key}`)==='1':fields.get(`probe_${index}_${key}`),
-    ])));
+    probes=indexes.map(index=>probeDraft(fields,index));
   }
   return layout(ctx,'Settings','settings',`<dialog open class="settings-dialog" aria-labelledby="settings-title" data-settings-dialog>
 <header class="dialog-head"><div><h1 id="settings-title">Settings</h1><p class="muted">Configure router access and optional device probes.</p></div>
@@ -129,7 +134,7 @@ ${error?`<p class="form-message" role="alert">${h(error)} Private key fields are
 <div class="stack key-fields"><label>SSH private key<textarea name="routerKey" maxlength="20000" autocomplete="off" spellcheck="false" placeholder="${configured?'Leave blank to keep the saved key':'-----BEGIN OPENSSH PRIVATE KEY-----'}"></textarea></label>
 <label>Verified SSH host key<textarea name="hostKey" maxlength="12000" autocomplete="off" spellcheck="false" placeholder="${configured?'Leave blank to keep the saved host key':'ssh-ed25519 AAAA…'}"></textarea></label></div>
 <p class="muted">Use an unencrypted OpenSSH private key. For the verified host key, paste the router’s public SSH host key or its trusted <code>known_hosts</code> entry.</p></section>
-<section><div class="section-line"><h2>Optional probes</h2><button type="button" data-add-probe>Add probe</button></div>
+<section id="optional-probes"><div class="section-line"><h2>Optional probes</h2><button type="button" data-add-probe>Add probe</button></div>
 <p class="muted">Probe private IPv4 addresses. ICMP needs no port. TCP needs a port. HTTP(S) and RTSP can use their default ports.</p>
 <p class="muted" data-probes-empty${probes.length?' hidden':''}>No probes configured.</p>
 <div data-probes class="stack">${probes.map((r,i)=>probeFields(i,r,fields?undefined:results.get(r.label))).join('')}</div>
@@ -283,8 +288,13 @@ function meshOverview(ctx,now) {
 function probeResults(ctx,now=epoch()) {
   const samples=ctx.store.recent('probe');
   const byLabel=new Map(samples.map(row=>[row.subject,row]));
-  const targets=ctx.config.mode==='demo'
-    ? samples.map(row=>({label:row.subject,...row.meta,enabled:true,simulated:true})) : ctx.config.probes;
+  const targets=[...ctx.config.probes];
+  if (ctx.config.mode==='demo') {
+    const configured=new Set(targets.map(target=>target.label));
+    for (const row of samples) if (!configured.has(row.subject)) {
+      targets.push({label:row.subject,...row.meta,enabled:true,simulated:true});
+    }
+  }
   return new Map(targets.map(target=>{
     const sample=byLabel.get(target.label);
     const matches=sample && (target.simulated || (sample.meta.host===target.host && sample.meta.method===target.method
@@ -311,6 +321,13 @@ function activeProbes(ctx,results) {
     `${pill(status,tone)}<span class="cell-sub">${h(detail)}</span>`,h(row?stamp(row.ts,ctx.config.zone):'—'),
     h(fmt(row?.values.latency,'ms')),h(fmt(row?.values.loss,'%')),
   ]));
+}
+export function probes(ctx,params) {
+  const rows=[...probeResults(ctx).values()];
+  return layout(ctx,'Probes','probes',`${top('Probes','Review configured checks and their latest results.',
+    link('/settings#optional-probes','Manage probes','button'))}
+${params.get('saved')==='yes'?'<p class="notice" role="status">Probe added.</p>':''}
+${section('All probes',activeProbes(ctx,rows))}`);
 }
 export function dashboard(ctx) {
   const now=epoch(), start=now-3600;
@@ -374,6 +391,22 @@ function visibleClients(ctx) {
   });
 }
 const deviceLabel=record=>record.profile.name || record.hostname || record.row?.meta.name || record.mac;
+export function clientProbePage(ctx,mac,error='',fields) {
+  const record=visibleClients(ctx).find(client=>client.mac===mac);
+  if (!record) return null;
+  const name=deviceLabel(record);
+  const address=record.row?.meta.ip?.trim();
+  const used=new Set(ctx.config.probes.map(probe=>probe.label));
+  let label=name.slice(0,60);
+  for (let suffix=2;used.has(label);suffix++) label=`${name.slice(0,60-String(suffix).length-3)} (${suffix})`;
+  const draft=fields?probeDraft(fields,0):{label,host:lanAddress(address)?address:'',method:'icmp',group:'wireless'};
+  const back=detailUrl(mac);
+  return layout(ctx,'Add client probe','probes',`${top('Add client probe',name,link(back,'Back to client','button'))}
+${section('Probe settings',`${error?`<p class="form-message" role="alert">${h(error)}</p>`:''}
+${!draft.host?'<p class="muted">Enter the client’s private IPv4 address to add a probe.</p>':''}
+<form method="post" action="${back}/probe" class="stack">${token(ctx)}${probeFields(0,{...draft,mac},undefined,true)}
+<button class="primary">Save probe</button></form>`)}`);
+}
 const clientSort={
   device:deviceLabel,hostname:r=>r.hostname,mac:r=>r.mac,manufacturer:r=>r.manufacturer,
   ap:r=>r.row?.meta.apName || r.row?.ap,band:r=>r.row?.band,last:r=>r.lastSeen,
@@ -425,6 +458,7 @@ export function clientDetail(ctx,mac,params) {
   const key=Object.hasOwn(metrics.client,params.get('metric'))?params.get('metric'):'rssi';
   const [metricTitle,unit]=metrics.client[key];
   const probes=ctx.store.recent('probe').filter(p=>p.meta.mac===mac);
+  const linked=[...probeResults(ctx).values()].filter(result=>result.target.mac===mac);
   const pSeries=probes.slice(0,6).flatMap(p=>getSeries(ctx,'probe','latency',times.from,times.to,{subject:p.subject}));
   const lossSeries=probes.slice(0,6).flatMap(p=>getSeries(ctx,'probe','loss',times.from,times.to,{subject:p.subject}));
   const marks=ctx.store.incidents(times.from,times.to);
@@ -452,9 +486,8 @@ ${section('Device settings',`<dl class="device-identity"><dt>Hostname</dt><dd>${
     ${field==='notes'?`<textarea name="notes" maxlength="1000">${h(profile.notes)}</textarea>`
       :`<input name="${field}" value="${h(profile[field])}" maxlength="120">`}</label>`).join('')}
   <button class="primary">Save device</button></form>`)}
-${section('Active monitoring',`${probes.length?table(['Probe','Latest result','Latency','Loss'],probes.map(p=>[
-  h(p.subject),h(p.meta.detail),h(fmt(p.values.latency,'ms')),h(fmt(p.values.loss,'%')),
-])):empty('No enabled probe has been associated with this MAC address.')}
+${section('Active monitoring',`<div class="action-row">${link(`${detailUrl(mac)}/probe`,'Add probe','button')}</div>
+${linked.length?activeProbes(ctx,linked):empty('No probes are linked to this client.')}
 ${pSeries.length?chart(ctx,{rows:pSeries,...times,unit:'ms',title:'Probe response time',markers:marks,gap:100}):''}
 ${lossSeries.length?chart(ctx,{rows:lossSeries,...times,unit:'%',title:'Probe packet loss',markers:marks,gap:100,min:0,max:100}):''}`)}
 ${section('Associated incidents',incidentsList(ctx,related))}

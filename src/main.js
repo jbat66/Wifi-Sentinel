@@ -224,7 +224,7 @@ export function buildServer(application) {
         }
       }
       if (method==='GET') {
-        const pages={'/':view.dashboard,'/clients':view.clients,'/history':view.history,'/incidents':view.incidents,'/storage':view.storage};
+        const pages={'/':view.dashboard,'/clients':view.clients,'/probes':view.probes,'/history':view.history,'/incidents':view.incidents,'/storage':view.storage};
         if (Object.hasOwn(pages,path)) return send(res,pages[path](ctx,url.searchParams));
         if (path==='/backup') return await backupFile(req,res,ctx);
         if (['/download.csv','/download.json'].includes(path)) {
@@ -260,6 +260,24 @@ export function buildServer(application) {
               if (incident.end===null) ctx.store.updateIncident(id,{...incident,end:Math.max(incident.start,epoch())});
             } else ctx.store.updateIncident(id,parseIncident(params,incident));
             return redirect(res,`/incidents/${id}`);
+          }
+        }
+      }
+      const clientProbe=/^\/clients\/([^/]+)\/probe$/.exec(path);
+      if (clientProbe && macPattern.test(clientProbe[1])) {
+        const mac=clientProbe[1].toUpperCase();
+        const page=view.clientProbePage(ctx,mac);
+        if (page) {
+          if (method==='GET') return send(res,page);
+          let fields;
+          try {
+            fields=await form(req,ctx);
+            ctx.connection.addClientProbe(fields,mac);
+            ctx.collector.refreshProbes();
+            return redirect(res,'/probes?saved=yes');
+          } catch(error) {
+            if (!(error instanceof InputError)) throw error;
+            return send(res,view.clientProbePage(ctx,mac,error.message,fields),400);
           }
         }
       }

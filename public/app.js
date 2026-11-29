@@ -29,6 +29,7 @@ const settings=document.querySelector('[data-settings-dialog]');
 if (settings) {
   settings.removeAttribute('open');
   settings.showModal();
+  if (window.location.hash==='#optional-probes') settings.querySelector('#optional-probes')?.scrollIntoView({block:'start'});
   settings.addEventListener('cancel',event=>{
     event.preventDefault();
     window.location.assign('/');

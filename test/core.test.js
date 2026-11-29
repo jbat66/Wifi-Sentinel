@@ -239,6 +239,7 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     const home=await logIn(client);
     assert.match(home,/Report Network Problem/);
     assert.match(home,/Example incident/);
+    assert.match(home,/href="\/probes"/);
     assert.match(home,/<time class="observation-time" datetime="[^"]+Z">/);
     assert.equal((await submit('/incidents/report',{},'wrong')).status,400);
     const created=await submit('/incidents/report',{});
@@ -275,6 +276,11 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     assert.match(await client.page(device),/<dt>Manufacturer<\/dt><dd>Acme<\/dd>/);
     assert.equal((await submit(device,{name:'Printer QA'})).status,303);
     assert.match(await (await req(device)).text(),/Printer QA/);
+    assert.match(await client.page(device),/\/probe">Add probe<\/a>/);
+    const probeForm=await client.page(device+'/probe');
+    assert.match(probeForm,/name="probe_0_label" value="Printer QA"/);
+    assert.match(probeForm,/name="probe_0_host" value="192\.168\.1\.51"/);
+    assert.match(probeForm,/name="probe_0_mac" value="02:00:00:00:00:11" readonly/);
     assert.match(await (await req('/history')).text(),/Channel busy/);
     assert.match(await (await req('/download.csv')).text(),/^timestamp_utc/);
     assert.ok((await (await req('/download.json')).json()).length);
@@ -321,6 +327,21 @@ test('clean live setup, settings and probes persist, logout invalidates the sess
     assert.doesNotMatch(await client.page('/settings'),/BEGIN OPENSSH PRIVATE KEY-----\n/);
     assert.equal(app.ctx.connection.read().router.host,'router.local');
     assert.doesNotMatch(JSON.stringify(app.ctx.connection.read()),/OPENSSH/);
+    const clientMac='02:00:00:00:00:31';
+    app.ctx.store.addDevice({mac:clientMac,name:'Workshop sensor',type:'',location:'',priority:'',notes:''});
+    const add='/clients/02%3A00%3A00%3A00%3A00%3A31/probe';
+    assert.match(await client.page(add),/Enter the client’s private IPv4 address/);
+    const probe={probe_0_label:'Sensor check',probe_0_host:'192.168.1.31',probe_0_group:'wireless',probe_0_method:'icmp',
+      probe_0_mac:'02:00:00:00:00:FF'};
+    assert.equal((await client.submit(add,{...probe,probe_0_host:'8.8.8.8'})).status,400);
+    assert.equal((await client.submit(add,probe)).headers.get('location'),'/probes?saved=yes');
+    assert.equal((await client.submit(add,probe)).status,400);
+    assert.equal(app.ctx.connection.read().probes.find(p=>p.label==='Sensor check').mac,clientMac);
+    const probeList=await client.page('/probes?saved=yes');
+    assert.match(probeList,/Probe added\./);
+    assert.match(probeList,/Sensor check/);
+    assert.match(probeList,/Gateway/);
+    assert.match(probeList,/Disabled/);
     assert.notEqual(app.ctx.auth.admin().password_hash,uiPassword);
     assert.equal((await client.submit('/logout',{})).headers.get('location'),'/login');
     assert.equal((await client.req('/')).headers.get('location'),'/login');
@@ -333,6 +354,8 @@ test('clean live setup, settings and probes persist, logout invalidates the sess
     assert.equal(app.ctx.config.probes[0].enabled,false);
     assert.equal(app.ctx.config.router.port,2222);
     assert.equal(app.ctx.config.dnsServer,'192.168.1.1');
+    assert.match(await client.page('/probes'),/Sensor check/);
+    assert.equal(app.ctx.config.probes.length,2);
     app.ctx.config.probes[0].enabled=true;
     app.ctx.store.record([{ts:epoch(),kind:'probe',subject:'Gateway',values:{},
       meta:{host:'192.168.1.1',method:'icmp',group:'wired',detail:'Container could not open an ICMP socket (permission denied)'}}]);

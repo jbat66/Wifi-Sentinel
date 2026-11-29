@@ -145,6 +145,9 @@ export class Collector {
     for (const key of sources) this.next[key]=now;
     this.store.db.exec('DELETE FROM collection');
   }
+  refreshProbes() {
+    this.next.probe=Date.now();
+  }
   async stop() {
     clearInterval(this.timer);
     this.controller.abort();

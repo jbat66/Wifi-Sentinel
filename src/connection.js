@@ -61,17 +61,24 @@ function trustedHosts(input,router) {
   if (!keys.size) throw new InputError('Enter the router’s verified SSH host key.');
   return [...keys].join('\n')+'\n';
 }
+function probeFromForm(params,index) {
+  const field=key=>trim(params,`probe_${index}_${key}`);
+  return {label:field('label'),host:field('host'),method:field('method'),group:field('group'),
+    port:field('port')||undefined,path:field('path')||'/',mac:field('mac'),enabled:field('enabled')==='1'};
+}
+function validProbes(targets) {
+  try { return probeSettings(targets); } catch(error) { throw new InputError(error.message); }
+}
 function mergeProbes(params) {
   const ids=[...params.keys()].filter(key=>/^probe_\d{1,3}_label$/.test(key)).map(key=>key.split('_',3)[1]);
   if (ids.length>40 || new Set(ids).size!==ids.length) throw new InputError('Configure up to 40 probes.');
   const targets=[];
   for (const index of ids) {
-    const field=key=>trim(params,`probe_${index}_${key}`);
-    if (field('delete')==='1' || (!field('label') && !field('host'))) continue;
-    targets.push({label:field('label'),host:field('host'),method:field('method'),group:field('group'),
-      port:field('port')||undefined,path:field('path')||'/',mac:field('mac'),enabled:field('enabled')==='1'});
+    const target=probeFromForm(params,index);
+    if (trim(params,`probe_${index}_delete`)==='1' || (!target.label && !target.host)) continue;
+    targets.push(target);
   }
-  try { return probeSettings(targets); } catch(error) { throw new InputError(error.message); }
+  return validProbes(targets);
 }
 export function routerReady(config) {
   const r=config.router;
@@ -102,6 +109,20 @@ export class ConnectionSettings {
     this.config.router=routerSettings({...this.config.router,...saved.router,...paths});
     this.config.probes=probeSettings(saved.probes);
     if (saved.dnsServer!==undefined) this.config.dnsServer=dnsSettings(saved.dnsServer);
+  }
+  write(router,probes,credentialsId,dnsServer) {
+    const {host,port,name,user,useSshConfig}=router;
+    this.db.prepare('INSERT OR REPLACE INTO connection_settings VALUES(1,?)')
+      .run(JSON.stringify({router:{host,port,name,user,useSshConfig},probes,credentialsId,dnsServer}));
+  }
+  addClientProbe(params,mac) {
+    const target={...probeFromForm(params,0),mac};
+    if (this.config.probes.some(probe=>probe.label===target.label)) {
+      throw new InputError('A probe with that label already exists. Choose a different label.');
+    }
+    const probes=validProbes([...this.config.probes,target]);
+    this.write(this.config.router,probes,this.read()?.credentialsId,this.config.dnsServer);
+    this.config.probes=probes;
   }
   save(params) {
     const previous=this.read();
@@ -140,9 +161,7 @@ export class ConnectionSettings {
         writeFileSync(created.knownHosts,hosts,{flag:'wx',mode:0o600});
         Object.assign(router,{identity:created.identity,knownHosts:created.knownHosts,useSshConfig:false});
       }
-      const {host,port,name,user,useSshConfig}=router;
-      this.db.prepare('INSERT OR REPLACE INTO connection_settings VALUES(1,?)')
-        .run(JSON.stringify({router:{host,port,name,user,useSshConfig},probes,credentialsId,dnsServer}));
+      this.write(router,probes,credentialsId,dnsServer);
     } catch(error) {
       if (created) {
         try { rmSync(created.dir,{recursive:true,force:true}); }
