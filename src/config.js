@@ -48,7 +48,7 @@ export function firewallSettings(f = {}) {
   const {user,port,identity,knownHosts}=routerSettings({host,user:f.user ?? 'sentinel',port:f.port,
     identity:f.identity ?? '/run/ssh/pfsense_key',knownHosts:f.knownHosts ?? '/run/ssh/pfsense_known_hosts'});
   const name=text(f.name ?? 'pfSense','firewall name');
-  return {host,user,port,name,identity,knownHosts};
+  return {host,user,port,name,identity,knownHosts,sudoReads:f.sudoReads===true};
 }
 
 export function probeSettings(entries = []) {

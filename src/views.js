@@ -4,7 +4,7 @@ import { readTime, stamp, timeField } from './time.js';
 import { firewallReady, routerReady } from './connection.js';
 import { lanAddress } from './config.js';
 import { dnsIdentity } from './dns.js';
-import { clientAddress, pfCommands, pfIntervals } from './pfsense.js';
+import { clientAddress, pfCommands, pfIntervals, pfSudoReadCommands } from './pfsense.js';
 import { clientLease, isDhcpEvent } from './dhcp.js';
 
 export const escape = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
@@ -188,6 +188,10 @@ ${saved?'<p class="notice" role="status">pfSense settings saved.</p>':''}
   placeholder="${configured?'Leave blank to keep the saved key':'-----BEGIN OPENSSH PRIVATE KEY-----'}"></textarea></label>
 <label>Verified SSH host key<textarea name="hostKey" maxlength="12000" autocomplete="off" spellcheck="false"
   placeholder="${configured?'Leave blank to keep the saved host key':'ssh-ed25519 AAAA…'}"></textarea></label>
+ ${checkbox('sudoReads','1','Use sudo for restricted log and Kea lease reads',fields?fields.get('sudoReads')==='1':f.sudoReads)}
+<details><summary>Exact pfSense sudo rules</summary><p class="muted">On pfSense, use your SSH username, run as root, and check No Password.
+  Paste the exact commands for the checks you want to enable.</p>
+<pre>${h(pfSudoReadCommands.join('\n'))}</pre></details>
 <p class="muted">Use an unencrypted OpenSSH private key. Clear the host to disable pfSense collection.</p>
 <button class="primary">Save pfSense settings</button></form>`)}
 ${configured?section('Test connection',`<form action="/pfsense/test" method="post" class="action-row">${token(ctx)}

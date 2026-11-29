@@ -5,6 +5,14 @@ import { ssh } from './router.js';
 import { clientLease, decodeDhcp, readDhcpEvents, readPfLogTime } from './dhcp.js';
 
 const dhcpScript=readFileSync(new URL('./pfsense-dhcp.php',import.meta.url),'utf8').replace(/\r\n/g,'\n');
+const gatewayTail='/usr/bin/tail -n 100 /var/log/gateways.log';
+const dhcpTail='/usr/bin/tail -n 160 /var/log/dhcpd.log';
+const logCommands={gatewayLog:gatewayTail,dhcpLog:dhcpTail};
+const logRead=command=>'if [ "$SENTINEL_SUDO_READS" = 1 ]; then '+command+
+  ' 2>/dev/null || sudo -n '+command+'; else '+command+'; fi';
+export const pfSudoReadCommands=[gatewayTail,dhcpTail,
+  ...['','.1','.2','.completed'].map(suffix=>'/bin/cat /var/db/kea/dhcp4.leases'+suffix),
+];
 export const pfIntervals={fast:30000,arp:60000,dhcp:60000,detail:180000};
 export const pfCommands={
   clock:['fast','Firewall clock',"date '+%s %z'"],
@@ -26,10 +34,10 @@ export const pfCommands={
     'done',
     'exit "$ok"',
   ].join('\n')],
-  gatewayLog:['fast','Gateway alarm log','tail -n 100 /var/log/gateways.log'],
+  gatewayLog:['fast','Gateway alarm log',logRead(gatewayTail)],
   arp:['arp','ARP table','arp -an'],
   dhcp:['dhcp','DHCP client data',"/usr/local/bin/php <<'SENTINEL_DHCP_PHP'\n"+dhcpScript.trimEnd()+'\nSENTINEL_DHCP_PHP'],
-  dhcpLog:['dhcp','DHCP event log','tail -n 160 /var/log/dhcpd.log'],
+  dhcpLog:['dhcp','DHCP event log',logRead(dhcpTail)],
   thermal:['detail','Temperature sensors',[
     'status=1',
     'if sysctl dev.cpu; then status=0; fi',
@@ -51,7 +59,7 @@ export const pfCommands={
 
 export async function readFirewall(firewall,groups,signal,transport=ssh) {
   const selected=Object.entries(pfCommands).filter(([key,[group]])=>groups.includes(group) || (key==='clock' && groups.includes('dhcp')));
-  const script=['export LC_ALL=C',...selected.map(([key,[,,command]])=>
+  const script=['export LC_ALL=C SENTINEL_SUDO_READS='+(firewall.sudoReads?'1':'0'),...selected.map(([key,[,,command]])=>
     "printf '@PFS:" + key + "\\n'\n(\n" + command + "\n) 2>&1\nprintf '\\n@RC:%s\\n' \"$?\""),
     'exit 0',''].join('\n');
   const output=await transport(firewall,script,signal);
@@ -69,6 +77,9 @@ export async function readFirewall(firewall,groups,signal,transport=ssh) {
     else if (frame[2]!=='0') {
       if (key==='dpinger') issue='No gateway monitor process found.';
       else if (key==='gateway') issue='No readable gateway status returned.';
+      else if (logCommands[key] && firewall.sudoReads && /\bsudo:/i.test(value)) {
+        issue='The sudo read was rejected. Verify this exact No Password rule: '+logCommands[key];
+      }
       else if (key==='dhcpLog' && /permission denied|operation not permitted/i.test(value)) {
         issue='The SSH user cannot read /var/log/dhcpd.log.';
       } else if (key==='dhcpLog' && /no such file/i.test(value)) {

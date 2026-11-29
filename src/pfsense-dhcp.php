@@ -52,21 +52,71 @@ function keaSocketLeases() {
     return ['rows' => $rows];
 }
 
-function keaFileLeases($base) {
+const KEA_LEASE_FILE = '/var/db/kea/dhcp4.leases';
+const KEA_FILE_LIMIT = 8000000;
+
+function openKeaFile($path, $sudo) {
+    $file = @fopen($path, 'rb');
+    if ($file) {
+        return ['file' => $file];
+    }
+    if (!$sudo) {
+        return file_exists($path) ? ['error' => 'The SSH user could not read the Kea lease file.'] : [];
+    }
+    $allowed = array_map(fn($suffix) => KEA_LEASE_FILE . $suffix, ['', '.1', '.2', '.completed']);
+    if (!in_array($path, $allowed, true) || !function_exists('proc_open')) {
+        return ['error' => 'The requested Kea file cannot be read using sudo.'];
+    }
+    $cmd = ['/usr/local/bin/sudo', '-n', '/bin/cat', $path];
+    $process = @proc_open($cmd, [['file', '/dev/null', 'r'], ['pipe', 'w'], ['pipe', 'w']], $pipes);
+    if (!is_resource($process)) {
+        return ['error' => 'The sudo reader could not be started.'];
+    }
+    $data = stream_get_contents($pipes[1], KEA_FILE_LIMIT + 1);
+    fclose($pipes[1]);
+    if ($data === false || strlen($data) > KEA_FILE_LIMIT) {
+        proc_terminate($process);
+        fclose($pipes[2]);
+        proc_close($process);
+        return ['error' => 'The Kea lease file exceeds the collection limit or could not be read.'];
+    }
+    $stderr = stream_get_contents($pipes[2], 4096);
+    fclose($pipes[2]);
+    if (proc_close($process) !== 0) {
+        if (str_starts_with($stderr ?: '', 'cat:') && str_contains($stderr, 'No such file or directory')) {
+            return [];
+        }
+        return ['error' => 'The Kea sudo read failed. Verify this exact No Password rule: /bin/cat ' . $path];
+    }
+    $file = fopen('php://memory', 'w+b');
+    fwrite($file, $data);
+    rewind($file);
+    return ['file' => $file];
+}
+
+function keaFileLeases($base, $sudo = false) {
     // Replay lease-file cleanup snapshots in the same order as Kea.
     $completed = $base . '.completed';
-    $paths = file_exists($completed) ? [$completed, $base] : [$base . '.2', $base . '.1', $base];
+    $snapshot = openKeaFile($completed, $sudo);
+    if (isset($snapshot['error'])) {
+        return $snapshot;
+    }
+    $paths = isset($snapshot['file']) ? [$completed, $base] : [$base . '.2', $base . '.1', $base];
     $rows = [];
     foreach ($paths as $path) {
-        $file = @fopen($path, 'rb');
-        if (!$file) {
-            if (file_exists($path) || $path === $base || $path === $completed) {
-                return ['error' => 'The SSH user could not read the Kea lease file or its cleanup snapshot.'];
+        $opened = $path === $completed ? $snapshot : openKeaFile($path, $sudo);
+        if (isset($opened['error'])) {
+            return $opened;
+        }
+        if (!isset($opened['file'])) {
+            if ($path === $base) {
+                return ['error' => 'The Kea IPv4 lease file was not found.'];
             }
             continue;
         }
+        $file = $opened['file'];
         $stat = fstat($file);
-        if (!$stat || $stat['size'] > 8000000) {
+        if (!$stat || $stat['size'] > KEA_FILE_LIMIT) {
             fclose($file);
             return ['error' => 'The Kea lease file exceeds the collection limit.'];
         }
@@ -113,7 +163,13 @@ function keaLeases() {
     if (isset($socket['rows'])) {
         return $socket;
     }
-    foreach (['/var/db/kea/dhcp4.leases', '/var/lib/kea/dhcp4.leases'] as $path) {
+    if (getenv('SENTINEL_SUDO_READS') === '1') {
+        $leases = keaFileLeases(KEA_LEASE_FILE, true);
+        if (isset($leases['rows']) || !file_exists('/var/lib/kea/dhcp4.leases')) {
+            return $leases;
+        }
+    }
+    foreach ([KEA_LEASE_FILE, '/var/lib/kea/dhcp4.leases'] as $path) {
         if (file_exists($path)) {
             $leases = keaFileLeases($path);
             return isset($leases['rows']) ? $leases : ['error' => $socket['error'] . ' ' . $leases['error']];

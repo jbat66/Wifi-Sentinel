@@ -109,7 +109,7 @@ export class ConnectionSettings {
     const old=this.config.firewall;
     const previous=this.readFirewall()?.credentialsId;
     const input={host:trim(params,'host'),port:trim(params,'port')||22,
-      user:trim(params,'user')||'sentinel',name:trim(params,'name')||'pfSense'};
+      user:trim(params,'user')||'sentinel',name:trim(params,'name')||'pfSense',sudoReads:params.get('sudoReads')==='1'};
     let firewall;
     try { firewall=firewallSettings({...old,...input}); }
     catch(error) { throw new InputError(error.message); }

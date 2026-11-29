@@ -298,6 +298,12 @@ test('reports gateway log permissions and keeps working pfSense checks after a d
   assert.equal(sshFailure('Host key verification failed.',255),'SSH host key verification failed');
   assert.equal(sshFailure('No matching host key type found',255),'SSH algorithms offered by the server are incompatible with this client.');
   assert.equal(sshFailure('',126),'The remote diagnostic shell exited with status 126.');
+  const allowed=await readFirewall({...target,sudoReads:true},['fast','dhcp'],signal,async(_target,script)=>{
+    assert.match(script,/export LC_ALL=C SENTINEL_SUDO_READS=1/);
+    assert.match(script,/sudo -n \/usr\/bin\/tail -n 160 \/var\/log\/dhcpd\.log/);
+    return '@PFS:dhcpLog\nsudo: a password is required\n@RC:1\n';
+  });
+  assert.match(allowed.get('dhcpLog').issue,/exact No Password rule: \/usr\/bin\/tail -n 160 \/var\/log\/dhcpd\.log/);
 });
 test('offset-preserving times handle both occurrences of a daylight saving fold',()=>{
   const earlier=readTime('2026-11-01T01:30:00-06:00');
@@ -422,9 +428,16 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
       privateKey:firewallKey.private,hostKey:firewallKey.public};
     assert.equal((await submit(firewallPath,{...firewallFields,host:'8.8.8.8'})).status,400);
     assert.equal((await submit(firewallPath,firewallFields)).headers.get('location'),'/settings/pfsense?saved=yes');
+    assert.equal(app.ctx.config.firewall.sudoReads,false);
+    assert.equal((await submit(firewallPath,{host:'10.0.0.1',user:'monitor',port:'2222',sudoReads:'1'})).headers.get('location'),
+      '/settings/pfsense?saved=yes');
+    assert.equal(app.ctx.connection.readFirewall().config.sudoReads,true);
     assert.equal((await readFile(app.ctx.config.firewall.knownHosts,'utf8')).trim(),'[10.0.0.1]:2222 '+firewallKey.public);
     assert.doesNotMatch(JSON.stringify(app.ctx.connection.readFirewall()),/OPENSSH/);
-    assert.doesNotMatch(await client.page(firewallPath),/BEGIN OPENSSH PRIVATE KEY-----\n/);
+    const savedFirewall=await client.page(firewallPath);
+    assert.doesNotMatch(savedFirewall,/BEGIN OPENSSH PRIVATE KEY-----\n/);
+    assert.match(savedFirewall,/name="sudoReads" value="1" checked/);
+    assert.match(savedFirewall,/\/bin\/cat \/var\/db\/kea\/dhcp4\.leases\.completed/);
     app.ctx.store.saveFirewallArp('10.0.0.1',[{mac:'02:00:00:00:00:A1',ip:'10.0.0.51',iface:'igc1'}],epoch());
     assert.match(await client.page('/clients?q=10.0.0.51'),/Sort test A[\s\S]*10\.0\.0\.51 · pfSense ARP/);
     assert.match(await client.page('/clients/02%3A00%3A00%3A00%3A00%3AA1'),/pfSense ARP/);
