@@ -207,6 +207,7 @@ export function firewallPage(ctx,{capture}={}) {
   const syst=Object.assign({},...['firewall','firewallVitals'].flatMap(kind=>rows(kind))
     .filter(row=>now-row.ts<450).map(row=>row.values));
   const useAcpi=syst.temperature===undefined && syst.acpiTemperature!==undefined;
+  const disks=rows('firewallDisk').filter(row=>row.values.used>=1);
   const links=new Map(rows('firewallLink').filter(row=>now-row.ts<450).map(row=>[row.subject,row.values.up]));
   const status=ctx.store.collection().filter(row=>row.source.startsWith('pf:'));
   const diagnosticForm=firewallReady(ctx.config)&&ctx.config.mode==='live'&&ctx.config.rawLimit
@@ -215,7 +216,7 @@ export function firewallPage(ctx,{capture}={}) {
     `<div class="action-row">${link('/settings/pfsense','pfSense settings','button')}${diagnosticForm}</div>`)}
 ${capture?section('Diagnostic capture',`${capture.stored?'<p class="notice" role="status">Capture saved under Storage.</p>':''}
  ${capture.stored?link('/storage','Open Storage','button'):''}${firewallCheckResults(capture)}`):''}
-<div class="stats">${stat('CPU load (1m)',fmt(syst.load1),'Load average')}
+<div class="stats">${stat('CPU load (1m)',fmt(syst.load1,'',2),`5m ${fmt(syst.load5,'',2)} · 15m ${fmt(syst.load15,'',2)}`)}
 ${useAcpi?stat('ACPI temperature',fmt(syst.acpiTemperature,'°C'),'Hottest thermal zone'):
   stat('CPU temperature',fmt(syst.temperature,'°C'),'Hottest core')}
 ${stat('PF states',fmt(syst.states),'Active entries')}
@@ -233,8 +234,8 @@ ${section('Interface traffic and errors',rows('firewallInterface').length?table(
  rows('firewallInterface').map(row=>[h(row.subject),h(links.has(row.subject)?links.get(row.subject)?'Active':'No carrier':'—'),
   ...[['txMbps','Mbps'],['rxMbps','Mbps'],['txError','/s'],['rxError','/s'],['txDrop','/s'],['rxDrop','/s']]
     .map(([metric,unit])=>history('firewallInterface',metric,row.subject,fmt(row.values[metric],unit))) ])):empty(),'span-two')}
-${section('Disk usage',rows('firewallDisk').length?table(['Mount','Used'],rows('firewallDisk').map(row=>[
-  history('firewallDisk','used',row.subject,row.subject),h(fmt(row.values.used,'%'))])):empty())}
+${section('Disk usage',disks.length?table(['Mount','Used'],disks.map(row=>[
+  history('firewallDisk','used',row.subject,row.subject),h(fmt(row.values.used,'%'))])):empty('No mounts reporting at least 1% usage.'))}
 ${section('Gateway alarms and recoveries',showEvents(ctx,ctx.store.eventList(now-86400,now,500)
   .filter(event=>gatewayEvent(event)&&event.ap===firewall.host).slice(0,20)))}
 ${section('Data collection',status.length?table(['Check','Last successful','Status'],status.map(row=>[
@@ -377,7 +378,9 @@ function incidentsList(ctx,rows,compact=false) {
     ${pill(r.end===null?'Open':'Resolved',r.end===null?'warn':'good')}</a>`).join('')}</div>`:empty('No incidents reported.');
 }
 const radioLatest=(ctx,band)=>ctx.store.recent('radio',epoch()-freshAge(ctx,'radio')).filter(r=>r.band===band);
-function radioTile(ctx,band,list,notes) {
+const wifiBands=['2.4 GHz','5 GHz'];
+const recentlyObserved=(ctx,row,now)=>now-(row.meta.lastSeen ?? row.ts)<=freshAge(ctx,'client',210);
+function radioTile(ctx,band,list,notes,clientCount) {
   const newest=(name)=>list.find(r=>Number.isFinite(r.values[name]))?.values[name];
   const latestBusy=ctx.store.raw(epoch()-freshAge(ctx,'radio'),epoch(),'radio',band==='2.4 GHz'?'wl0':'wl1',100)
     .findLast(r=>Number.isFinite(r.values.busy));
@@ -386,13 +389,12 @@ function radioTile(ctx,band,list,notes) {
   const busyProblem=notes.some(n=>n.key==='busy' && n.subject===(band==='2.4 GHz'?'wl0':'wl1'));
   const label=busy===undefined?'Awaiting sample':down?'Radio down':busyProblem?'Sustained load':busy>=ctx.config.thresholds.busy?'High at last sample':'Normal range';
   const router=latestBusy?.values ?? {};
-  const from=epoch()-freshAge(ctx,'client');
-  const clientCount=ctx.store.latestDevices().filter(r=>r.ts>=from && r.band===band && r.ap===latestBusy?.ap).length;
   return `<article class="radio-tile"><div class="metric-head"><h3>${h(band)}</h3>${pill(label,busy===undefined?'neutral':down||busyProblem?'warn':'good')}</div>
     <div class="radio-value">${h(fmt(busy,'%'))}</div><span class="muted">Channel busy</span>
     <meter class="meter" aria-label="Channel busy" min="0" max="100" value="${Number.isFinite(busy)?Math.max(0,Math.min(busy,100)):0}"></meter>
     <div class="radio-meta"><span>Ch ${h(fmt(router.channel))} · ${h(fmt(router.width,'MHz'))}</span>
-      <span>${latestBusy?h(clientCount):'—'} clients</span><span>${h(fmt(router.noise,'dBm'))}</span></div></article>`;
+      ${link(query('/clients',{band,attached:'yes'}),`${clientCount} ${clientCount===1?'client':'clients'}`,'text-link')}
+      <span>${h(fmt(router.noise,'dBm'))}</span></div></article>`;
 }
 function meshOverview(ctx,now) {
   const rows=ctx.store.recent('mesh',now-freshAge(ctx,'mesh',200));
@@ -490,7 +492,9 @@ export function dashboard(ctx,params) {
     cards.unshift(...Array.from(ignored.values(),o=>recentById.get(o.id) ?? o).slice(0,10));
   }
   const fresh=freshness('radio',ctx,now);
-  const clients=ctx.store.latestDevices().filter(row=>row.ts>=now-freshAge(ctx,'client',100));
+  const latestClients=ctx.store.latestDevices();
+  const clients=latestClients.filter(row=>row.ts>=now-freshAge(ctx,'client',100));
+  const clientsByBand=Map.groupBy(latestClients.filter(row=>recentlyObserved(ctx,row,now)),row=>row.band);
   const weak=clients.filter(row=>row.values.rssi<=ctx.config.thresholds.weak);
   const hot=clients.filter(row=>row.values.retry>=ctx.config.thresholds.retry);
   const probes=[...probeResults(ctx,now).values()];
@@ -519,13 +523,15 @@ ${ctx.config.mode==='live'&&!routerReady(ctx.config)?`<section class="notice set
   `CPU · ${fmt(system?.values.memory,'%')} memory`)}${stat('Probes needing attention',probes.some(probe=>probe.row)?String(needsAttention):'—',
   waiting?`${waiting} waiting for first check`:probes.length?'Latest probe results':'No probes configured',needsAttention?'warn-text':'')}</div>
 <div class="dashboard-grid">
-${section('Wi-Fi radios',`<div class="radio-grid">${['2.4 GHz','5 GHz'].map(b=>radioTile(ctx,b,radioLatest(ctx,b),list)).join('')}</div>
+${section('Wi-Fi radios',`<div class="radio-grid">${wifiBands.map(b=>radioTile(ctx,b,radioLatest(ctx,b),list,clientsByBand.get(b)?.length ?? 0)).join('')}</div>
 <div class="section-line"><h3>Channel busy</h3>${link('/history','View history','text-link')}</div>
 ${chart(ctx,{rows:data,from:start,to:now,unit:'%',min:0,max:100,title:'Channel busy by frequency band',markers:ctx.store.incidents(start,now)})}`)}
-${section('Incidents',`${incidentsList(ctx,ctx.store.incidents(),true)}<div class="panel-link">${link('/incidents','View all incidents','text-link')}</div>`)}
+<div class="overview-sidebar">
+  ${section('Incidents',`${incidentsList(ctx,ctx.store.incidents(),true)}<div class="panel-link">${link('/incidents','View all incidents','text-link')}</div>`)}
+  ${ctx.config.firewall.host?section('pfSense firewall',`<p>${h(ctx.config.firewall.name)} · ${h(ctx.config.firewall.host)}</p>
+    ${link('/pfsense','Firewall and gateway status','button')}`):''}
+</div>
 ${section('AiMesh & backhaul',meshOverview(ctx,now))}
-${ctx.config.firewall.host?section('pfSense firewall',`<p>${h(ctx.config.firewall.name)} · ${h(ctx.config.firewall.host)}</p>
-  ${link('/pfsense','Firewall and gateway status','button')}`):''}
 ${section('Clients to check',affected.length?table(['Device','AP and band','RSSI','Retries / packet'],affected.map(row=>{
   const {ip}=clientAddress(row,arp,leases);
   const name=devices.get(row.subject)?.name || dns.get(dnsIdentity(row.subject,ip))?.hostname
@@ -542,7 +548,7 @@ ${section('Data collection',`<p class="muted">Last successful sample ${h(goodDat
   ${statuses.length?table(['Source','Last successful','Status'],statuses.map(s=>[
     h(s.source.startsWith('pf:')?'pfSense · '+pfLabel(s.source):s.source),h(s.succeeded?stamp(s.succeeded,ctx.config.zone):'—'),s.error?`${pill('Degraded','warn')}<span class="cell-sub">${h(s.error)}</span>`
       :freshness(s.source,ctx).ok?pill('Current','good'):pill('Stale','neutral'),
-  ])):empty()}`)}
+  ]),'class="collection-table"'):empty()}`)}
 </div>`);
 }
 function visibleClients(ctx) {
@@ -563,7 +569,7 @@ function visibleClients(ctx) {
     return {mac,profile:saved.get(mac) ?? {},row,address,hostname,hostnameSource,
       leases:dhcp.leases.get(mac) ?? [],reservations:dhcp.reservations.get(mac) ?? [],
       manufacturer:clientManufacturer(mac,row?.meta.vendor),lastSeen:row?.meta.lastSeen ?? row?.ts,
-      active:!!row && now-(row.meta.lastSeen ?? row.ts)<=freshAge(ctx,'client',210)};
+      active:!!row && recentlyObserved(ctx,row,now)};
   });
 }
 const deviceLabel=record=>record.profile.name || record.hostname || record.row?.meta.name || record.mac;
@@ -597,6 +603,9 @@ export function clients(ctx,params) {
   const needle=(params.get('q') ?? '').slice(0,100).toLowerCase();
   const ap=params.get('ap') ?? '';
   const attached=params.get('attached') ?? '';
+  const bandOptions=[...new Set([...wifiBands,...all.map(client=>client.row?.band).filter(Boolean)])];
+  const requestedBand=params.get('band');
+  const band=bandOptions.includes(requestedBand)?requestedBand:'';
   const sort=Object.hasOwn(clientSort,params.get('sort'))?params.get('sort'):'';
   const dir=['asc','desc'].includes(params.get('dir'))?params.get('dir'):sort==='last'?'desc':'asc';
   const order=(a,b)=>{
@@ -607,19 +616,21 @@ export function clients(ctx,params) {
     const difference=typeof left==='number'?left-right:collation.compare(left,right);
     return difference*(dir==='asc'?1:-1)||collation.compare(a.mac,b.mac);
   };
-  const visible=all.filter(i=>(!ap || i.row?.ap===ap) && (attached!=='yes'||i.active) && (attached!=='no'||!i.active)
+  const visible=all.filter(i=>(!ap || i.row?.ap===ap) && (!band || i.row?.band===band)
+    && (attached!=='yes'||i.active) && (attached!=='no'||!i.active)
     && (!needle || [deviceLabel(i),i.hostname,i.manufacturer,i.mac,i.address.ip,i.profile.location,i.profile.type,
       ...[...i.leases,...i.reservations].flatMap(row=>[row.ip,row.hostname,row.description]),
     ].some(x=>x?.toLowerCase().includes(needle)))).sort(order);
   const names=apNames(ctx.store);
   const header=(key,label)=>({label,direction:sort===key?dir:'',href:query('/clients',{
-    q:needle,ap,attached,sort:key,dir:sort===key?(dir==='asc'?'desc':'asc'):key==='last'?'desc':'asc',
+    q:needle,ap,band,attached,sort:key,dir:sort===key?(dir==='asc'?'desc':'asc'):key==='last'?'desc':'asc',
   })});
   return layout(ctx,'Wireless clients','clients',`${top('Wireless clients','Compare associations on the main router and AiMesh access points.',report(ctx))}
 ${section('Device roster',`<form class="filters" method="get" action="/clients">
   <label>Find a device<input name="q" placeholder="Hostname, name, IP, or MAC" value="${h(needle)}"></label>
   ${sort?`<input type="hidden" name="sort" value="${h(sort)}"><input type="hidden" name="dir" value="${dir}">`:''}
   <label>Access point<select name="ap">${option('','All access points',ap)}${[...names].map(([id,l])=>option(id,l,ap)).join('')}</select></label>
+  <label>Band<select name="band">${option('','All bands',band)}${bandOptions.map(value=>option(value,value,band)).join('')}</select></label>
   <label>Connection<select name="attached">${option('','All known devices',attached)}${option('yes','Recently observed',attached)}
     ${option('no','Not recently observed',attached)}</select></label>
   <button type="submit">Apply filters</button></form>

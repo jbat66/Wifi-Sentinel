@@ -382,6 +382,9 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     assert.match(home,/<div class="rail-foot">[\s\S]*<span>v20[^<]+<\/span><\/div>\s*<form action="\/logout"[\s\S]*>Sign out<\/button>[\s\S]*<\/aside>/);
     assert.match(home,/Example incident/);
     assert.match(home,/href="\/probes"/);
+    assert.match(home,/<table class="collection-table">[\s\S]*?class="pill good">Current<\/span>/);
+    assert.match(home,/href="\/clients\?band=2\.4\+GHz&amp;attached=yes"[^>]*>3 clients<\/a>/);
+    assert.match(home,/href="\/clients\?band=5\+GHz&amp;attached=yes"[^>]*>1 client<\/a>/);
     assert.match(home,/<time class="observation-time" datetime="[^"]+Z">/);
     assert.match(home,/<a href="#recent-observations">Needs attention<\/a>/);
     const recent=home.match(/<section[^>]* id="recent-observations"[^>]*><h2>Recent observations<\/h2>([\s\S]*?)<\/section>/)?.[1];
@@ -411,6 +414,16 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     const roster=await (await req('/clients?sort=hostname&dir=asc')).text();
     assert.match(roster,/aria-sort="ascending"[^>]*><a[^>]+sort=hostname&amp;dir=desc[^>]*>Hostname/);
     const namesIn=(html)=>html.slice(html.indexOf('<tbody>'));
+    const on24=await client.page('/clients?band=2.4+GHz&attached=yes');
+    assert.match(on24,/<option value="2\.4 GHz" selected>2\.4 GHz/);
+    assert.match(on24,/<option value="yes" selected>Recently observed/);
+    assert.match(on24,/3 of 4 known devices · 3 recently observed/);
+    assert.match(namesIn(on24),/Garage sensor/);
+    assert.doesNotMatch(namesIn(on24),/Laptop/);
+    assert.match(on24,/band=2\.4\+GHz&amp;attached=yes&amp;sort=hostname/);
+    const on5=await client.page('/clients?band=5+GHz&attached=yes');
+    assert.match(on5,/1 of 4 known devices · 1 recently observed/);
+    assert.match(namesIn(on5),/Laptop/);
     assert.ok(namesIn(roster).indexOf('alpha-camera.lan')<namesIn(roster).indexOf('zebra-printer.lan'));
     const reversed=await client.page('/clients?sort=hostname&dir=desc');
     assert.match(reversed,/aria-sort="descending"/);
@@ -504,6 +517,7 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     assert.equal((await submit(firewallPath,{host:'10.0.0.1',user:'monitor',port:'2222',sudoReads:'1'})).headers.get('location'),
       '/settings/pfsense?saved=yes');
     assert.equal(app.ctx.connection.readFirewall().config.sudoReads,true);
+    assert.match(await client.page('/'),/<div class="overview-sidebar">\s*<section[^>]*><h2>Incidents<\/h2>[\s\S]*?<\/section>\s*<section[^>]*><h2>pfSense firewall<\/h2>/);
     assert.equal((await readFile(app.ctx.config.firewall.knownHosts,'utf8')).trim(),'[10.0.0.1]:2222 '+firewallKey.public);
     assert.doesNotMatch(JSON.stringify(app.ctx.connection.readFirewall()),/OPENSSH/);
     const savedFirewall=await client.page(firewallPath);
@@ -532,10 +546,16 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     assert.match(dhcpClient,/DHCP request rejected/);
     assert.match(await client.page('/clients?q=reserved-sensor&attached=no'),/dhcp-sensor/);
     assert.doesNotMatch(await client.page('/clients?q=dhcp-sensor&attached=yes'),/>dhcp-sensor<\/a>/);
-    app.ctx.store.record([{ts:epoch()-1,kind:'gateway',subject:'WAN_DHCP',ap:'10.0.0.1',values:{latency:12,loss:5}},
-      {ts:epoch()-1,kind:'firewallVitals',subject:'10.0.0.1',ap:'10.0.0.1',values:{acpiTemperature:26.9}}]);
+    app.ctx.store.record([{ts:checked,kind:'gateway',subject:'WAN_DHCP',ap:'10.0.0.1',values:{latency:12,loss:5}},
+      {ts:checked,kind:'firewallVitals',subject:'10.0.0.1',ap:'10.0.0.1',values:{acpiTemperature:26.9}},
+      {ts:checked,kind:'firewall',subject:'10.0.0.1',ap:'10.0.0.1',values:{load1:.12,load5:.34,load15:.56}},
+      {ts:checked,kind:'firewallDisk',subject:'/empty-mount',ap:'10.0.0.1',values:{used:0}},
+      {ts:checked,kind:'firewallDisk',subject:'/used-mount',ap:'10.0.0.1',values:{used:1}}]);
     const firewallPage=await client.page('/pfsense');
     assert.match(firewallPage,/WAN_DHCP[\s\S]*12 ms/);
+    assert.match(firewallPage,/CPU load \(1m\)<\/span><strong>0\.12<\/strong><span class="stat-foot">5m 0\.34 · 15m 0\.56/);
+    assert.match(firewallPage,/>\/used-mount<\/a><\/td><td>1%/);
+    assert.doesNotMatch(firewallPage,/empty-mount/);
     assert.match(firewallPage,/>ACPI temperature<\/span><strong>26\.9 °C</);
     assert.match(firewallPage,/metric=acpiTemperature/);
     assert.match(await client.page('/history?kind=gateway&metric=loss&subject=WAN_DHCP&ap=10.0.0.1'),/WAN_DHCP/);
