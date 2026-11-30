@@ -128,33 +128,74 @@ const comparisons=[
 ];
 const relevantBand = (incident, row) => !row.band || row.band==='Ethernet'
   || !['2.4 GHz','5 GHz'].includes(incident.band) || row.band===incident.band;
+const comparisonsByKind=Map.groupBy(comparisons,([kind])=>kind);
 
-export function incidentAnalysis(store,incident,now=epoch()) {
+function incidentMeasurements(store,incident,{baselineStart,baselineEnd,begin,end,afterEnd,now}) {
+  const groups=new Map();
+  for (const row of store.incidentSamples(baselineStart,Math.max(end,afterEnd+1),baselineEnd,incident.id,now)) {
+    const measurements=comparisonsByKind.get(row.kind);
+    if (!measurements || !relevantBand(incident,row)) continue;
+    if (row.kind==='client' && incident.devices.length && !incident.devices.includes(row.subject)) continue;
+    const period=row.ts<baselineEnd?0:row.ts<begin?1:row.ts<end?2:3;
+    const id=JSON.stringify([row.kind,row.subject,row.ap,row.band]);
+    let group=groups.get(id);
+    if (!group) {
+      const {kind,subject,ap,band}=row;
+      group={kind,subject,ap,band,metrics:new Map()};
+      groups.set(id,group);
+    }
+    for (const [,key] of measurements) {
+      const value=row.values[key];
+      if (!Number.isFinite(value)) continue;
+      let periods=group.metrics.get(key);
+      if (!periods) {
+        periods=Array.from({length:4},()=>({sum:0,n:0}));
+        group.metrics.set(key,periods);
+      }
+      periods[period].sum+=value;
+      periods[period].n++;
+    }
+  }
+  const byKind=Map.groupBy(groups.values(),row=>row.kind);
+  for (const rows of byKind.values()) {
+    rows.sort((a,b)=>{
+      for (const key of ['subject','ap','band']) {
+        if (a[key]!==b[key]) return a[key]<b[key]?-1:1;
+      }
+      return 0;
+    });
+  }
+  return byKind;
+}
+const average=period=>period?.n?period.sum/period.n:undefined;
+
+export function incidentWindows(incident,now=epoch()) {
   const begin=incident.start, end=Math.max(begin+1,(incident.end ?? now)+1);
   const baselineEnd=begin-incident.before_s, baselineStart=baselineEnd-incident.baseline_s;
   const previousStart=begin-incident.before_s, afterEnd=incident.end===null?now:Math.min(now,incident.end+incident.after_s);
+  return {begin,end,baselineStart,baselineEnd,previousStart,afterEnd,from:previousStart,to:Math.max(begin+1,afterEnd),now};
+}
+export function incidentAnalysis(store,incident,now=epoch()) {
+  const windows=incidentWindows(incident,now);
+  const {begin,end,previousStart,afterEnd}=windows;
   const results=[];
   const labelByAp=new Map([...store.recent('radio'),...store.recent('mesh')].map(r=>[r.ap,r.meta.apName || r.ap]));
   const labels=store.devices();
   const probes=new Map(store.recent('probe').map(r=>[r.subject,r.meta]));
+  const readings=incidentMeasurements(store,incident,windows);
   for (const [kind,key,title,floor] of comparisons) {
-    const baseline=store.summary(kind,key,baselineStart,baselineEnd, '', '', '', true, incident.id);
-    const observed=store.summary(kind,key,begin,end);
-    const prev=store.summary(kind,key,previousStart,begin);
-    const after=incident.end===null ? [] : store.summary(kind,key,incident.end+1,afterEnd+1);
-    const identify=row=>[row.subject,row.ap,row.band].join('|');
-    const maps=[baseline,prev,after].map(rows=>new Map(rows.map(row=>[identify(row),row])));
-    for (const row of observed) {
-      if (!relevantBand(incident,row)) continue;
-      if (kind==='client' && incident.devices.length && !incident.devices.includes(row.subject)) continue;
-      const [b,p,a]=maps.map(map=>map.get(identify(row)));
-      const change=b ? row.avg-b.avg : undefined;
-      const confidence=row.n>=10 && b?.n>=10 ? 'Moderate'
-        : row.n>=3 && b?.n>=3 ? 'Limited' : 'Insufficient';
+    for (const row of readings.get(kind) ?? []) {
+      const periods=row.metrics.get(key);
+      if (!periods?.[2].n) continue;
+      const [baseline,before,during,after]=periods.map(average);
+      const n=periods[2].n,baselineCount=periods[0].n;
+      const change=baseline===undefined?undefined:during-baseline;
+      const confidence=n>=10 && baselineCount>=10 ? 'Moderate'
+        : n>=3 && baselineCount>=3 ? 'Limited' : 'Insufficient';
       const score=Number.isFinite(change)?Math.abs(change)/floor:0;
       results.push({kind,key,title,subject:row.subject,ap:row.ap,band:row.band,score,confidence,
         label:labels.get(row.subject)?.name || (kind==='radio'?labelByAp.get(row.ap):null) || row.subject,
-        before:p?.avg,baseline:b?.avg,during:row.avg,after:a?.avg,n:row.n,baselineCount:b?.n ?? 0,change});
+        before,baseline,during,after,n,baselineCount,change});
     }
   }
   const events=store.eventList(previousStart,afterEnd,600);
@@ -193,6 +234,5 @@ export function incidentAnalysis(store,incident,now=epoch()) {
       evidence:`${change.label} moved from ${print(change.baseline)} to ${print(change.during)} over the sampled periods.`,
       action:'Check whether related metrics and multiple devices show the same pattern across incidents.'});
   }
-  return {begin,end,baselineStart,baselineEnd,from:previousStart,to:Math.max(begin+1,afterEnd),
-    results:results.sort((a,b)=>b.score-a.score || b.n-a.n),events:interesting,factors};
+  return {...windows,results:results.sort((a,b)=>b.score-a.score || b.n-a.n),events:interesting,factors};
 }

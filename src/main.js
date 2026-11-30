@@ -352,7 +352,12 @@ export function buildServer(application) {
       if (intent) {
         const id=Number(intent[1]),action=intent[2],incident=ctx.store.incident(id);
         if (incident) {
-          if (method==='GET' && !action) return send(res,view.incidentDetail(ctx,incident,url.searchParams));
+          if (method==='GET' && !action) {
+            const mode=url.searchParams.get('view');
+            const body=mode==='analysis'?view.incidentPanels(ctx,incident,url.searchParams):
+              mode==='timeline'?view.incidentTimeline(ctx,incident,url.searchParams):view.incidentDetail(ctx,incident,url.searchParams);
+            return send(res,body);
+          }
           if (method==='GET' && action==='delete') return send(res,view.confirmDelete(ctx,incident));
           if (method==='GET' && action==='export') return await download(res,ctx.config,
             incident.start-incident.before_s-incident.baseline_s,(incident.end ?? epoch())+incident.after_s,'json',incident);

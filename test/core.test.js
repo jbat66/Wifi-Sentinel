@@ -17,6 +17,7 @@ import { parseLookup } from '../src/dns.js';
 import { formatDuration,readTime,timeField } from '../src/time.js';
 import { start } from '../src/main.js';
 import { epoch } from '../src/metrics.js';
+import { incidentAnalysis } from '../src/analysis.js';
 
 function browser(port) {
   const origin=`http://127.0.0.1:${port}`;
@@ -361,6 +362,27 @@ test('rolls up weighted metrics and keeps an old incident through raw retention'
   } finally {store.close();}
 });
 
+test('incident analysis keeps comparison boundaries and excludes overlapping incidents from the baseline',()=>{
+  const store=new Store(':memory:');
+  const now=epoch(), start=now-600;
+  const config={before:100,after:100,baseline:200};
+  try {
+    const other=store.report(start-205,config);
+    store.updateIncident(other,{...store.incident(other),end:start-195});
+    const id=store.report(start,config);
+    const incident={...store.incident(id),end:start+100};
+    store.updateIncident(id,incident);
+    store.record([[-301,100],[-300,20],[-200,100],[-101,40],[-100,10],[-1,14],
+      [0,50],[100,70],[101,80],[200,90],[201,100]].map(([offset,busy])=>({
+      ts:start+offset,kind:'radio',subject:'wl1',band:'5 GHz',values:{busy},
+    })));
+    const row=incidentAnalysis(store,incident,now).results[0];
+    assert.deepEqual([row.baseline,row.before,row.during,row.after,row.n,row.baselineCount],[30,12,60,85,2,2]);
+    const open=incidentAnalysis(store,{...incident,end:null},now).results[0];
+    assert.equal(open.after,undefined);
+  } finally {store.close();}
+});
+
 test('authenticated browser reporting, edit, resolution, history, exports, and backup',async()=>{
   await mkdir('local',{recursive:true});
   const dir=await mkdtemp('local/browser-test-');
@@ -405,23 +427,36 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
       {ts:epoch()-1,kind:'radio',subject:'incident-sort-24',ap:'SORT24',band:'2.4 GHz',values:{busy:2},meta:{apName:'Sort Radio A'}},
       {ts:epoch()-1,kind:'radio',subject:'incident-sort-5',ap:'SORT5',band:'5 GHz',values:{busy:10},meta:{apName:'Sort Radio B'}},
     ]);
-    const page=await (await req(path)).text();
+    const shell=await client.page(path);
+    assert.match(shell,/data-incident-analysis="[^"]+view=analysis"/);
+    assert.match(shell,/Loading incident analysis/);
+    assert.doesNotMatch(shell,/id="baseline-comparison"/);
+    const page=await client.page(path+'?view=full');
     assert.match(page,/&lt;b&gt;Camera outage&lt;\/b&gt;/);
     assert.doesNotMatch(page,/<b>Camera outage<\/b>/);
     assert.match(page,/>Channel busy · Sort Radio A<\/td><td>2\.4 GHz<\/td>/);
     const timeline=path+'?kind=client&metric=rssi&subject=02%3A00%3A00%3A00%3A00%3A12';
+    const chartOnly=await client.page(timeline+'&view=timeline');
+    assert.match(chartOnly,/id="incident-timeline"/);
+    assert.doesNotMatch(chartOnly,/id="baseline-comparison"/);
     for (const sort of ['band','during']) {
       for (const dir of ['asc','desc']) {
-        const sorted=await client.page(timeline+'&sort='+sort+'&dir='+dir);
+        const sorted=await client.page(timeline+'&view=analysis&sort='+sort+'&dir='+dir);
         const next=dir==='asc'?'desc':'asc';
         assert.ok(sorted.includes(`aria-sort="${dir==='asc'?'ascending':'descending'}"`));
-        assert.ok(sorted.includes(`kind=client&amp;metric=rssi&amp;subject=02%3A00%3A00%3A00%3A00%3A12&amp;sort=${sort}&amp;dir=${next}#baseline-comparison`));
+        assert.ok(sorted.includes(`kind=client&amp;metric=rssi&amp;subject=02%3A00%3A00%3A00%3A00%3A12&amp;sort=${sort}&amp;dir=${next}&amp;view=full#baseline-comparison`));
         const comparison=sorted.split('id="baseline-comparison"')[1];
         const a=comparison.indexOf('Channel busy · Sort Radio A'),b=comparison.indexOf('Channel busy · Sort Radio B');
         assert.ok(a>=0 && b>=0);
         assert.equal(a<b,dir==='asc');
       }
     }
+    const filtered=await client.page(path+'?view=analysis&comparisonBand=5+GHz&comparisonMetric=radio.busy');
+    const visibleComparison=filtered.split('id="baseline-comparison"')[1].split('<template')[0];
+    assert.match(visibleComparison,/<option value="5 GHz" selected/);
+    assert.match(visibleComparison,/<option value="radio\.busy" selected/);
+    assert.match(visibleComparison,/>Channel busy · Sort Radio B<\/td><td>5 GHz<\/td>/);
+    assert.doesNotMatch(visibleComparison,/>Channel busy · Sort Radio A<\/td>/);
     assert.equal((await submit(path+'/resolve',{})).status,303);
     assert.ok(app.ctx.store.incident(id).end);
     assert.equal((await (await req(path+'/export')).json()).incident.id,id);

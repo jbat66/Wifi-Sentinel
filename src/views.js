@@ -1,5 +1,5 @@
 import { bands, epoch, metrics, severities, symptoms } from './metrics.js';
-import { incidentAnalysis, observationClient, observations } from './analysis.js';
+import { incidentAnalysis, incidentWindows, observationClient, observations } from './analysis.js';
 import { formatDuration, readTime, stamp, timeField } from './time.js';
 import { firewallReady, routerReady } from './connection.js';
 import { lanAddress, macPattern } from './config.js';
@@ -800,61 +800,84 @@ export function incidents(ctx) {
 <div class="dashboard-grid">${section('Open incidents',incidentsList(ctx,all.filter(i=>i.end===null)))}
 ${section('Resolved incidents',incidentsList(ctx,all.filter(i=>i.end!==null)))}</div>`);
 }
-export function incidentDetail(ctx,incident,params) {
-  const a=incidentAnalysis(ctx.store,incident);
-  const state=incident.end===null?'Open':'Resolved';
-  const chartKind=Object.hasOwn(metrics,params.get('kind'))?params.get('kind'):'radio';
-  const chartKey=Object.hasOwn(metrics[chartKind],params.get('metric'))?params.get('metric'):Object.keys(metrics[chartKind])[0];
+const incidentViewKeys=['kind','metric','subject','sort','dir','comparisonBand','comparisonMetric'];
+function incidentComparison(ctx,incident,params,a,chart) {
+  const columns=[
+    ['measurement','Measurement'],['band','Band'],['before','Before'],['baseline','Baseline'],
+    ['during','During'],['after','After'],['samples','Samples during / baseline'],
+  ];
+  const bandOptions=new Map(), metricOptions=new Map();
+  const rows=a.results.map(row=>{
+    const band=row.band || 'none', metric=`${row.kind}.${row.key}`;
+    const measurement=`${row.title} · ${row.label}`;
+    const values=[row.before,row.baseline,row.during,row.after];
+    bandOptions.set(band,row.band || 'No band');
+    metricOptions.set(metric,row.title);
+    return {band,metric,values:[measurement,row.band,...values,row.n],baselineCount:row.baselineCount,
+      cells:[measurement,row.band || '—',...values.map(value=>fmt(value,metrics[row.kind][row.key]?.[1],2)),
+        `${row.n} / ${row.baselineCount} · ${row.confidence}`]};
+  });
+  const sort=params.get('sort');
+  const index=columns.findIndex(([key])=>key===sort);
+  const dir=params.get('dir')==='desc'?'desc':'asc';
+  const requestedBand=params.get('comparisonBand'), requestedMetric=params.get('comparisonMetric');
+  const comparisonBand=bandOptions.has(requestedBand)?requestedBand:'';
+  const comparisonMetric=metricOptions.has(requestedMetric)?requestedMetric:'';
+  const headers=columns.map(([key,label])=>({
+    label,direction:sort===key?dir:'',
+    href:query(incidentUrl(incident.id),{...chart,sort:key,dir:sort===key && dir==='asc'?'desc':'asc',
+      comparisonBand,comparisonMetric,view:'full'})+'#baseline-comparison',
+  }));
+  const filtered=rows.filter(row=>(!comparisonBand || row.band===comparisonBand) && (!comparisonMetric || row.metric===comparisonMetric));
+  if (index>=0) filtered.sort((x,y)=>compareColumn(x.values[index],y.values[index],dir)
+    || (sort==='samples'?compareColumn(x.baselineCount,y.baselineCount,dir):0));
+  const display=filtered.slice(0,60).map(row=>row.cells.map(h));
+  const options=(choices,selected)=>[...choices].sort(([,a],[,b])=>collation.compare(a,b))
+    .map(([key,label])=>option(key,label,selected)).join('');
+  return section('Comparison with baseline',`<p class="muted">Baseline ${h(stamp(a.baselineStart,ctx.config.zone))} to ${h(stamp(a.baselineEnd,ctx.config.zone))}. Other reported incident periods are excluded.</p>
+    ${rows.length?`<form class="filters" action="${incidentUrl(incident.id)}#baseline-comparison" data-comparison-filters>
+      ${Object.entries({...chart,view:'full',...(index>=0?{sort,dir}:{})}).map(([name,value])=>`<input type="hidden" name="${name}" value="${h(value)}">`).join('')}
+      <label>Band<select name="comparisonBand">${option('','All bands',comparisonBand)}${options(bandOptions,comparisonBand)}</select></label>
+      <label>Measurement type<select name="comparisonMetric">${option('','All measurements',comparisonMetric)}${options(metricOptions,comparisonMetric)}</select></label>
+      <button type="submit">Apply filters</button></form>
+      <p class="muted" role="status" data-comparison-count>${display.length} of ${filtered.length} comparisons</p>
+      ${table(headers,display)}
+      <p class="empty" data-comparison-empty${filtered.length?' hidden':''}>No comparisons match these filters.</p>
+      <template data-comparison-rows>${h(JSON.stringify(rows))}</template>`:empty('Collect more measurements around the incident to build a comparison.')}`,
+    'span-two','baseline-comparison');
+}
+function incidentTimelineSelection(params) {
+  const kind=Object.hasOwn(metrics,params.get('kind'))?params.get('kind'):'radio';
+  const metric=Object.hasOwn(metrics[kind],params.get('metric'))?params.get('metric'):Object.keys(metrics[kind])[0];
+  return {kind,metric,subject:(params.get('subject') ?? '').slice(0,150)};
+}
+export function incidentTimeline(ctx,incident,params,times=incidentWindows(incident)) {
+  const {kind:chartKind,metric:chartKey,subject:selected}=incidentTimelineSelection(params);
   const [caption,unit]=metrics[chartKind][chartKey];
-  const selected=(params.get('subject') ?? '').slice(0,150);
-  const own=visibleClients(ctx).sort((p,q)=>deviceLabel(p).localeCompare(deviceLabel(q)));
-  const subjects=[...new Set(ctx.store.subjects(chartKind,a.from,a.to).map(r=>r.subject))].sort();
+  const subjects=[...new Set(ctx.store.subjects(chartKind,times.from,times.to).map(r=>r.subject))].sort();
+  const devices=ctx.store.devices();
   const chartSubject=selected || (chartKind==='client' || chartKind==='interface'
     ? incident.devices.find(mac=>subjects.includes(mac)) ?? subjects[0] ?? '' :'');
-  const main=chart(ctx,{rows:getSeries(ctx,chartKind,chartKey,a.from,a.to,{subject:chartSubject},true),
-    from:a.from,to:a.to,title:caption,unit,markers:[incident],gap:freshAge(ctx,chartKind,90),
+  const main=chart(ctx,{rows:getSeries(ctx,chartKind,chartKey,times.from,times.to,{subject:chartSubject},true),
+    from:times.from,to:times.to,title:caption,unit,markers:[incident],gap:freshAge(ctx,chartKind,90),
     min:chartKey==='busy'||chartKey==='loss'?0:undefined,max:chartKey==='busy'||chartKey==='loss'?100:undefined,
     duration:chartKind==='client'&&chartKey==='age'});
-  const measurement=row=>`${row.title} · ${row.label}`;
-  const columns=[
-    ['measurement','Measurement',measurement],['band','Band',row=>row.band],['before','Before',row=>row.before],
-    ['baseline','Baseline',row=>row.baseline],['during','During',row=>row.during],['after','After',row=>row.after],
-    ['samples','Samples during / baseline',row=>row.n],
-  ];
-  const sort=columns.find(([key])=>key===params.get('sort'));
-  const dir=params.get('dir')==='desc'?'desc':'asc';
-  const headers=columns.map(([key,label])=>({
-    label,direction:sort?.[0]===key?dir:'',
-    href:query(incidentUrl(incident.id),{kind:chartKind,metric:chartKey,subject:selected,
-      sort:key,dir:sort?.[0]===key && dir==='asc'?'desc':'asc'})+'#baseline-comparison',
-  }));
-  const comparisons=a.results.slice(0,60);
-  if (sort) {
-    const [key,,value]=sort;
-    comparisons.sort((x,y)=>compareColumn(value(x),value(y),dir)
-      || (key==='samples'?compareColumn(x.baselineCount,y.baselineCount,dir):0));
-  }
-  const tables=comparisons.map(x=>[h(measurement(x)),h(x.band || '—'),
-    ...[x.before,x.baseline,x.during,x.after].map(value=>h(fmt(value,metrics[x.kind][x.key]?.[1],2))),
-    h(`${x.n} / ${x.baselineCount} · ${x.confidence}`)]);
-  return layout(ctx,incident.description || 'Network problem','incidents',`${top(incident.description || 'Network problem',
-    `${state} · Reported ${stamp(incident.reported,ctx.config.zone)}`,incident.end===null
-      ?`<form action="${incidentUrl(incident.id)}/resolve" method="post">${token(ctx)}<button class="primary">Mark resolved now</button></form>`
-      :link('/incidents','All incidents','button'))}
-<div class="stats">${stat('Start time',stamp(incident.start,ctx.config.zone),incident.band)}
-${stat('End time',incident.end===null?'In progress':stamp(incident.end,ctx.config.zone),incident.severity)}
-${stat('Investigation context',`${incident.before_s/60}m / ${incident.after_s/60}m`,'Before / after the incident')}
-${stat('Affected devices',String(incident.devices.length),incident.symptoms.length?`${incident.symptoms.length} recorded symptoms`:'No symptoms entered')}</div>
-<div class="dashboard-grid">
-${section('Incident timeline',`<form class="filters" method="get">
-${sort?`<input type="hidden" name="sort" value="${sort[0]}"><input type="hidden" name="dir" value="${dir}">`:''}
+  const comparisonParams=incidentViewKeys.slice(3);
+  return section('Incident timeline',`<form class="filters" method="get" action="${incidentUrl(incident.id)}" data-incident-timeline>
+${comparisonParams.map(key=>`<input type="hidden" name="${key}" value="${h(params.get(key))}">`).join('')}
+${params.get('view')==='full'?'<input type="hidden" name="view" value="full">':''}
 <label>Source<select name="kind" data-kind>${Object.keys(metrics).map(k=>option(k,sourceLabel(k),chartKind)).join('')}</select></label>
 <label>Measurement<select name="metric">${Object.entries(metrics[chartKind]).map(([k,[name]])=>option(k,name,chartKey)).join('')}</select></label>
-<label>Target<select name="subject">${option('','All targets',chartSubject)}${subjects.map(s=>option(s,ctx.store.devices().get(s)?.name||s,chartSubject)).join('')}</select></label>
-<button>Apply</button></form><h3>${h(caption)}</h3>${main}`,'span-two')}
+<label>Target<select name="subject">${option('','All targets',chartSubject)}${subjects.map(s=>option(s,devices.get(s)?.name||s,chartSubject)).join('')}</select></label>
+<button>Apply</button><span class="muted" role="status" data-timeline-status></span></form><h3>${h(caption)}</h3>${main}`,'span-two','incident-timeline');
+}
+export function incidentPanels(ctx,incident,params) {
+  const a=incidentAnalysis(ctx.store,incident);
+  const own=visibleClients(ctx).sort((p,q)=>deviceLabel(p).localeCompare(deviceLabel(q)));
+  return `<div class="dashboard-grid">
+${incidentTimeline(ctx,incident,params,a)}
 ${section('Possible contributing factors',a.factors.length?observationCards(ctx,a.factors):empty('The available evidence is insufficient to identify a contributing factor.'),'span-two')}
-${section('Comparison with baseline',`<p class="muted">Baseline ${h(stamp(a.baselineStart,ctx.config.zone))} to ${h(stamp(a.baselineEnd,ctx.config.zone))}. Other reported incident periods are excluded.</p>
-${tables.length?table(headers,tables):empty('Collect more measurements around the incident to build a comparison.')}`,'span-two','baseline-comparison')}
+${incidentComparison(ctx,incident,params,a,incidentTimelineSelection(params))}
 ${section('Relevant system and wireless events',showEvents(ctx,a.events.slice(0,150)))}
 ${section('Incident details',`<form class="stack" method="post" action="${incidentUrl(incident.id)}">${token(ctx)}
 <label>Description<input name="description" maxlength="200" value="${h(incident.description)}"></label>
@@ -867,7 +890,27 @@ ${section('Incident details',`<form class="stack" method="post" action="${incide
 <label>Additional notes<textarea name="notes" maxlength="3000">${h(incident.notes)}</textarea></label>
 <button class="primary">Save incident</button></form>
 <div class="panel-link">${link(`${incidentUrl(incident.id)}/export`,'Download incident JSON','text-link')} · ${link(`${incidentUrl(incident.id)}/delete`,'Delete incident','text-link')}</div>`)}
-</div>`);
+</div>`;
+}
+export function incidentDetail(ctx,incident,params) {
+  const state=incident.end===null?'Open':'Resolved';
+  const viewParams=Object.fromEntries(incidentViewKeys.map(key=>[key,params.get(key)]));
+  const viewUrl=view=>query(incidentUrl(incident.id),{...viewParams,view});
+  const content=params.get('view')==='full'?incidentPanels(ctx,incident,params):
+    `<div data-incident-analysis="${h(viewUrl('analysis'))}" aria-busy="true">
+      <p class="notice" role="status">Loading incident analysis. Longer incidents may take a moment.</p>
+      <p data-incident-fallback hidden>${link(viewUrl('full'),'Load full incident page','button')}</p>
+      <noscript><p>${link(viewUrl('full'),'Load full incident page','button')}</p></noscript>
+    </div>`;
+  return layout(ctx,incident.description || 'Network problem','incidents',`${top(incident.description || 'Network problem',
+    `${state} · Reported ${stamp(incident.reported,ctx.config.zone)}`,incident.end===null
+      ?`<form action="${incidentUrl(incident.id)}/resolve" method="post">${token(ctx)}<button class="primary">Mark resolved now</button></form>`
+      :link('/incidents','All incidents','button'))}
+<div class="stats">${stat('Start time',stamp(incident.start,ctx.config.zone),incident.band)}
+${stat('End time',incident.end===null?'In progress':stamp(incident.end,ctx.config.zone),incident.severity)}
+${stat('Investigation context',`${incident.before_s/60}m / ${incident.after_s/60}m`,'Before / after the incident')}
+${stat('Affected devices',String(incident.devices.length),incident.symptoms.length?`${incident.symptoms.length} recorded symptoms`:'No symptoms entered')}</div>
+${content}`);
 }
 export function storage(ctx,params) {
   const t=timeRange(ctx,params,'24h');

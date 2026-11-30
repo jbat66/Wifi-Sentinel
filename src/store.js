@@ -214,6 +214,16 @@ export class Store {
       GROUP BY subject,ap,band HAVING n>0`)
       .all(path,path,path,path,kind,from,to,...[subject,ap,band].filter(Boolean),...(normalOnly ? [incidentId,epoch()] : []));
   }
+  *incidentSamples(from,to,baselineEnd,incidentId,now) {
+    // Use the timestamp range on the samples primary key instead of scanning each measurement separately.
+    const query=this.db.prepare(`SELECT ts,kind,subject,ap,band,values_json FROM samples NOT INDEXED
+      WHERE ts>=? AND ts<? AND (ts>=? OR NOT EXISTS(
+        SELECT 1 FROM incidents i WHERE i.id<>? AND samples.ts>=i.start AND samples.ts<=coalesce(i.end,?)
+      )) ORDER BY ts`);
+    for (const {values_json,...row} of query.iterate(from,to,baselineEnd,incidentId,now)) {
+      yield {...row,values:parseJson(values_json)};
+    }
+  }
   series(kind, metric, from, to, filters, retention, useRaw = false, now = epoch()) {
     const {subject = '', ap = '', band = ''} = filters;
     const conditions = `${subject ? 'AND subject=?' : ''} ${ap ? 'AND ap=?' : ''} ${band ? 'AND band=?' : ''}`;
