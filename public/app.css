@@ -89,6 +89,7 @@ meter.meter::-moz-meter-bar{background:#188468}
 .feed-row strong{display:block;overflow-wrap:anywhere}
 .feed-row div>span,.cell-sub{display:block;color:var(--muted);font-size:.86rem}
 .table-scroll{overflow-x:auto}
+.probe-table-actions{display:flex;align-items:center;gap:.5rem;width:max-content}
 .sort-link{color:inherit;font-weight:700}
 .signal-reading{display:inline-block;padding:.22rem .5rem;border-radius:6px;font-weight:700;white-space:nowrap}
 .signal-label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%)}

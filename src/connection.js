@@ -192,11 +192,21 @@ export class ConnectionSettings {
   deleteProbe(label) {
     this.replaceProbes(this.config.probes.filter(probe=>probe.label!==label));
   }
+  suspendProbe(label,suspended) {
+    this.replaceProbes(this.config.probes.map(probe=>{
+      if (probe.label!==label || Boolean(probe.suspended)===suspended) return probe;
+      const target={...probe};
+      if (suspended) target.suspended=true;
+      else delete target.suspended;
+      return target;
+    }));
+  }
   editProbe(label,params) {
     const probes=[...this.config.probes];
     const index=probes.findIndex(probe=>probe.label===label);
     if (index<0) throw new InputError('This probe is no longer configured.');
     const [replacement]=validProbes([probeFromForm(params,0)]);
+    if (probes[index].suspended) replacement.suspended=true;
     if (replacement.label!==label && probes.some(probe=>probe.label===replacement.label)) {
       throw new InputError('A probe with that label already exists. Choose a different label.');
     }
@@ -225,6 +235,8 @@ export class ConnectionSettings {
       dnsServer=dnsSettings(params.has('dnsServer')?trim(params,'dnsServer'):this.config.dnsServer);
     } catch(error) { throw new InputError(error.message); }
     const probes=mergeProbes(params);
+    const suspended=new Set(this.config.probes.filter(probe=>probe.suspended).map(probe=>probe.label));
+    for (const probe of probes) if (suspended.has(probe.label)) probe.suspended=true;
     const changed=router.host!==old.host || router.port!==old.port;
     const sameCredentials=!keyText && !hostText;
     const keep=router.useSshConfig && !changed;

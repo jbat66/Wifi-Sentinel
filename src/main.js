@@ -13,7 +13,7 @@ import { bands,severities,symptoms,epoch,parseJson } from './metrics.js';
 import { readTime } from './time.js';
 import { Auth, InputError, RateLimit } from './auth.js';
 import { ConnectionSettings, firewallReady } from './connection.js';
-import { observations } from './analysis.js';
+import { observationClient, observations } from './analysis.js';
 import * as view from './views.js';
 
 const assets=new Map([
@@ -215,14 +215,26 @@ export function buildServer(application) {
         const fields=await form(req,ctx);
         const id=fields.get('observation');
         const action=fields.get('action');
-        if (!/^[a-f0-9]{64}$/.test(id ?? '') || !['ignore','restore'].includes(action)) {
+        const rawMac=fields.get('client');
+        const mac=macPattern.test(rawMac ?? '')?rawMac.toUpperCase():'';
+        if ((!mac && !/^[a-f0-9]{64}$/.test(id ?? '')) || !['ignore','restore'].includes(action)) {
           throw new InputError('Choose a valid observation.');
         }
-        if (action==='restore') ctx.store.restoreObservation(id);
+        const clientPage=mac && fields.get('return')==='client';
+        if (mac) {
+          if (action==='restore') ctx.store.restoreClient(mac);
+          else if (ctx.store.knowsClient(mac)) {
+            ctx.store.ignoreClient(mac,observations(ctx.store,ctx.config).filter(item=>observationClient(item)===mac));
+          } else throw new InputError('Choose a known client.');
+        } else if (action==='restore') ctx.store.restoreObservation(id);
         else {
-          const observation=observations(ctx.store,ctx.config).find(item=>item.id===id);
-          if (observation) ctx.store.ignoreObservation(observation);
+          const current=observations(ctx.store,ctx.config);
+          const observation=current.find(item=>item.id===id);
+          const client=observation && observationClient(observation);
+          if (client) ctx.store.ignoreClient(client,current.filter(item=>observationClient(item)===client));
+          else if (observation) ctx.store.ignoreObservation(observation);
         }
+        if (clientPage) return redirect(res,`/clients/${encodeURIComponent(mac)}#observations`);
         const show=fields.get('show')==='ignored'?'?show=ignored':'';
         return redirect(res,`/${show}#recent-observations`);
       }
@@ -274,6 +286,17 @@ export function buildServer(application) {
           return send(res,view.addProbePage(ctx,error.message,fields),400);
         }
       }
+      if (path==='/probes/suspend' && method==='POST') {
+        const fields=await form(req,ctx);
+        const action=fields.get('action');
+        const label=fields.get('subject');
+        if (!['suspend','resume'].includes(action) || !ctx.config.probes.some(probe=>probe.label===label)) {
+          throw new InputError('Choose a configured probe.');
+        }
+        ctx.connection.suspendProbe(label,action==='suspend');
+        ctx.collector.refreshProbes();
+        return redirect(res,'/probes');
+      }
       if (path==='/probes/edit' || path==='/probes/delete') {
         const params=url.searchParams;
         const target=ctx.config.probes.find(probe=>probe.label===params.get('subject'));
@@ -285,6 +308,7 @@ export function buildServer(application) {
               return send(res,view.message(ctx,'Probe changed','Review the current probe before deleting it.','/probes','Back to probes'),409);
             }
             ctx.connection.deleteProbe(target.label);
+            ctx.collector.refreshProbes();
             return redirect(res,'/probes?deleted=yes');
           }
           if (method==='GET') return send(res,view.editProbePage(ctx,target,params));

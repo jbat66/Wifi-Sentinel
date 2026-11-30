@@ -1,6 +1,6 @@
 import { epoch } from './metrics.js';
 import { RouterDecoder, remoteScript, ssh } from './router.js';
-import { probe } from './probes.js';
+import { probe, probeMonitored } from './probes.js';
 import { demoFrame, seedDemo } from './demo.js';
 import { firewallReady, routerReady } from './connection.js';
 import { lanAddress } from './config.js';
@@ -24,6 +24,7 @@ export class Collector {
     this.routerBusy=false;
     this.firewallBusy=false;
     this.probeBusy=false;
+    this.probeChecks=new Map();
     this.dnsBusy=false;
     this.heartbeat=epoch();
     this.lastErrors=new Map();
@@ -66,28 +67,39 @@ export class Collector {
   async runProbes() {
     const ts=epoch();
     if (this.config.mode==='demo') {
-      this.store.record(demoFrame(ts,['probe']));
+      const inactive=new Set(this.config.probes.filter(target=>!probeMonitored(target)).map(target=>target.label));
+      this.store.record(demoFrame(ts,['probe']).filter(row=>!inactive.has(row.subject)));
       this.status('probe',ts);
       return;
     }
-    const targets=this.config.probes.filter(p=>p.enabled);
+    const targets=this.config.probes.filter(probeMonitored);
     if (!targets.length) return;
     const signal=this.controller.signal;
-    let unavailable=0;
-    let measured=0;
+    const attempts=new Map();
     for (let i=0;i<targets.length && !signal.aborted;i+=6) {
       const active=targets.slice(i,i+6).filter(target=>this.config.probes.includes(target));
       const samples=await Promise.all(active.map(async target=>{
-        const {values,detail}=await probe(target,signal);
-        return {ts:epoch(),kind:'probe',subject:target.label,values,
-          meta:{group:target.group,method:target.method,mac:target.mac,detail,host:target.host,port:target.port,path:target.path}};
+        const check=new AbortController();
+        this.probeChecks.set(target,check);
+        try {
+          const {values,detail}=await probe(target,AbortSignal.any([signal,check.signal]));
+          return {ts:epoch(),kind:'probe',subject:target.label,values,
+            meta:{group:target.group,method:target.method,mac:target.mac,detail,host:target.host,port:target.port,path:target.path}};
+        } finally {
+          this.probeChecks.delete(target);
+        }
       }));
-      const chunk=samples.filter((row,index)=>this.config.probes.includes(active[index]));
+      const chunk=samples.filter((row,index)=>{
+        const target=active[index];
+        if (!this.config.probes.includes(target)) return false;
+        attempts.set(target,row.values.success===undefined);
+        return true;
+      });
       if (!signal.aborted && chunk.length) this.store.record(chunk);
-      measured+=chunk.length;
-      unavailable+=chunk.filter(row=>row.values.success===undefined).length;
     }
-    if (!signal.aborted && measured) this.status('probe',ts,unavailable?`${unavailable} of ${measured} probes could not produce a measurement. See Active probes.`:'');
+    const results=[...attempts].filter(([target])=>this.config.probes.includes(target));
+    const unavailable=results.filter(([,failed])=>failed).length;
+    if (!signal.aborted && results.length) this.status('probe',ts,unavailable?`${unavailable} of ${results.length} probes could not produce a measurement. See Active probes.`:'');
   }
   async runDns() {
     const ts=epoch();
@@ -249,6 +261,11 @@ export class Collector {
     }
   }
   refreshProbes() {
+    for (const [target,check] of this.probeChecks) {
+      if (!this.config.probes.includes(target)) check.abort();
+    }
+    this.store.db.prepare("DELETE FROM collection WHERE source='probe'").run();
+    this.lastErrors.delete('probe');
     this.next.probe=Date.now();
   }
   async stop() {

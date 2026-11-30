@@ -1,5 +1,5 @@
 import { bands, epoch, metrics, severities, symptoms } from './metrics.js';
-import { incidentAnalysis, observations } from './analysis.js';
+import { incidentAnalysis, observationClient, observations } from './analysis.js';
 import { formatDuration, readTime, stamp, timeField } from './time.js';
 import { firewallReady, routerReady } from './connection.js';
 import { lanAddress, macPattern } from './config.js';
@@ -7,6 +7,7 @@ import { dnsIdentity } from './dns.js';
 import { clientAddress, pfCommands, pfIntervals, pfSudoReadCommands } from './pfsense.js';
 import { clientLease, isDhcpEvent } from './dhcp.js';
 import { clientManufacturer } from './mac-vendor.js';
+import { probeMonitored } from './probes.js';
 
 export const escape = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const h=escape;
@@ -354,16 +355,21 @@ const rangeInputs=(ctx,range)=>`<label>Time range<select name="range">${Object.e
   <label class="custom-time">From <input name="from" value="${h(timeField(range.from,ctx.config.zone))}" maxlength="28"></label>
   <label class="custom-time">To <input name="to" value="${h(timeField(range.to,ctx.config.zone))}" maxlength="28"></label>`;
 function observationCards(ctx,list,management) {
-  return list.length?`<div class="observations">${list.map(o=>`<article class="observation">
-    <div class="eyebrow">${h(o.level)} · ${h(o.confidence)}${management?.ignored.has(o.id)?' · Ignored':''}</div>
+  return list.length?`<div class="observations">${list.map(o=>{
+    const mac=observationClient(o);
+    const ignoredClient=management?.ignoredClients.has(mac);
+    const ignored=ignoredClient || management?.ignored.has(o.id);
+    return `<article class="observation">
+    <div class="eyebrow">${h([o.level,o.confidence,ignored?'Ignored':''].filter(Boolean).join(' · '))}</div>
     ${Number.isFinite(o.ts)?`<time class="observation-time" datetime="${new Date(o.ts*1000).toISOString()}">${h(stamp(o.ts,ctx.config.zone))}</time>`:''}
-    <h3>${o.kind==='client' && o.subject?link(detailUrl(o.subject),o.title):h(o.title)}</h3>
-    <p>${h(o.evidence)}</p><p class="recommendation">${h(o.action)}</p>
+    <h3>${mac?link(detailUrl(mac),o.title):h(o.title)}</h3>
+    <p>${h(o.evidence)}</p>${o.action?`<p class="recommendation">${h(o.action)}</p>`:''}
     ${management?`<form method="post" action="/observations/visibility">${token(ctx)}
-      <input type="hidden" name="observation" value="${h(o.id)}">
+      ${ignoredClient?`<input type="hidden" name="client" value="${h(mac)}">`:`<input type="hidden" name="observation" value="${h(o.id)}">`}
       ${management.showIgnored?'<input type="hidden" name="show" value="ignored">':''}
-      <button name="action" value="${management.ignored.has(o.id)?'restore':'ignore'}">${management.ignored.has(o.id)?'Restore':'Ignore'}</button></form>`:''}
-    </article>`).join('')}</div>`
+      <button name="action" value="${ignored?'restore':'ignore'}">${ignored?'Restore':'Ignore'}</button></form>`:''}
+    </article>`;
+  }).join('')}</div>`
     :empty('No sustained conditions crossed the configured thresholds in this window.');
 }
 function showEvents(ctx,events) {
@@ -409,7 +415,7 @@ function meshOverview(ctx,now) {
         `${fmt(traffic.values.txMbps,'Mbps',3)} / ${fmt(traffic.values.rxMbps,'Mbps',3)}`):'—'];
   }));
 }
-function probeResults(ctx,now=epoch()) {
+function probeResults(ctx,now=epoch(),ignoredClients=ctx.store.ignoredClients()) {
   const samples=ctx.store.recent('probe');
   const byLabel=new Map(samples.map(row=>[row.subject,row]));
   const targets=[...ctx.config.probes];
@@ -424,9 +430,10 @@ function probeResults(ctx,now=epoch()) {
     const matches=sample && (target.simulated || (sample.meta.host===target.host && sample.meta.method===target.method
       && (sample.meta.port===undefined || sample.meta.port===target.port)
       && (sample.meta.path===undefined || sample.meta.path===target.path)));
-    const row=target.enabled && matches ? sample : undefined;
+    const row=probeMonitored(target) && matches ? sample : undefined;
     let status='Waiting',tone='neutral',detail='Waiting for the first check.';
-    if (!target.enabled) {status='Disabled';detail='This probe is turned off.';}
+    if (target.suspended) {status='Suspended';detail='Monitoring is paused.';}
+    else if (!target.enabled) {status='Disabled';detail='This probe is turned off.';}
     else if (row) {
       detail=row.meta.detail ?? 'No detail available.';
       if (now-row.ts>freshAge(ctx,'probe')) {status='Stale';tone='warn';}
@@ -435,7 +442,9 @@ function probeResults(ctx,now=epoch()) {
       else if (row.values.loss>0 && row.values.loss>=ctx.config.thresholds.loss) {status='Packet loss';tone='warn';}
       else {status='Responding';tone='good';}
     }
-    return [target.label,{target,row,status,tone,detail}];
+    const alertsIgnored=ignoredClients.has(target.mac);
+    return [target.label,{target,row,status,tone:alertsIgnored?'neutral':tone,
+      detail:alertsIgnored?`${detail} Device alerts ignored.`:detail}];
   }));
 }
 function activeProbes(ctx,results,manage=false) {
@@ -444,7 +453,10 @@ function activeProbes(ctx,results,manage=false) {
     `${link(query('/history',{kind:'probe',subject:target.label,metric:!row || row.values.latency!==undefined?'latency':target.method==='icmp'?'loss':'success'}),target.label)}<span class="cell-sub">${h([target.host,target.method?.toUpperCase(),target.group].filter(Boolean).join(' · '))}</span>`,
     `${pill(status,tone)}<span class="cell-sub">${h(detail)}</span>`,h(row?stamp(row.ts,ctx.config.zone):'—'),
     h(fmt(row?.values.latency,'ms')),h(fmt(row?.values.loss,'%')),
-    ...(manage?[target.simulated?'—':`<a class="button" href="${h(probeDeleteUrl(target.label))}" aria-label="Delete probe ${h(target.label)}">Delete</a>`]:[]),
+    ...(manage?[target.simulated?'—':`<div class="probe-table-actions">
+      <form method="post" action="/probes/suspend">${token(ctx)}<input type="hidden" name="subject" value="${h(target.label)}">
+        <button name="action" value="${target.suspended?'resume':'suspend'}">${target.suspended?'Resume':'Suspend'}</button></form>
+      <a class="button" href="${h(probeDeleteUrl(target.label))}" aria-label="Delete probe ${h(target.label)}">Delete</a></div>`]:[]),
   ]));
 }
 export function probes(ctx,params) {
@@ -484,20 +496,27 @@ export function dashboard(ctx,params) {
   const now=epoch(), start=now-3600;
   const list=observations(ctx.store,ctx.config,now);
   const ignored=ctx.store.ignoredObservations();
+  const ignoredClients=ctx.store.ignoredClients();
+  const devices=ctx.store.devices();
   const showIgnored=params.get('show')==='ignored';
   const visible=list.filter(o=>!ignored.has(o.id));
   const cards=[...visible];
   if (showIgnored) {
     const recentById=new Map(list.map(o=>[o.id,o]));
-    cards.unshift(...Array.from(ignored.values(),o=>recentById.get(o.id) ?? o).slice(0,10));
+    const deviceCards=[...ignoredClients].flatMap(([mac,state])=>state.observations.length?state.observations:[{
+      kind:'client',subject:mac,title:devices.get(mac)?.name || mac,ts:state.at,evidence:'Alerts and observations are ignored for this device.',
+    }]);
+    cards.unshift(...deviceCards,...Array.from(ignored.values(),o=>recentById.get(o.id) ?? o)
+      .filter(o=>!ignoredClients.has(observationClient(o))));
   }
   const fresh=freshness('radio',ctx,now);
   const latestClients=ctx.store.latestDevices();
   const clients=latestClients.filter(row=>row.ts>=now-freshAge(ctx,'client',100));
   const clientsByBand=Map.groupBy(latestClients.filter(row=>recentlyObserved(ctx,row,now)),row=>row.band);
-  const weak=clients.filter(row=>row.values.rssi<=ctx.config.thresholds.weak);
-  const hot=clients.filter(row=>row.values.retry>=ctx.config.thresholds.retry);
-  const probes=[...probeResults(ctx,now).values()];
+  const alertClients=clients.filter(row=>!ignoredClients.has(row.subject));
+  const weak=alertClients.filter(row=>row.values.rssi<=ctx.config.thresholds.weak);
+  const hot=alertClients.filter(row=>row.values.retry>=ctx.config.thresholds.retry);
+  const probes=[...probeResults(ctx,now,ignoredClients).values()];
   const needsAttention=probes.filter(probe=>probe.tone==='warn').length;
   const waiting=probes.filter(probe=>probe.status==='Waiting').length;
   const active=ctx.store.incidents().filter(i=>i.end===null);
@@ -507,12 +526,12 @@ export function dashboard(ctx,params) {
   const data=getSeries(ctx,'radio','busy',start,now);
   const statuses=ctx.store.collection();
   const goodDate=statuses.reduce((latest,s)=>Math.max(latest,s.succeeded ?? 0),0);
-  const devices=ctx.store.devices();
   const dns=ctx.store.dnsNames(ctx.config.dnsServer);
   const arp=ctx.store.firewallArp(ctx.config.firewall.host,now);
   const {leases}=ctx.store.firewallDhcp(ctx.config.firewall.host,now);
   const affected=[...new Map([...weak,...hot].map(row=>[row.subject,row])).values()].slice(0,8);
   const latestEvents=ctx.store.eventList(now-3600,now,600)
+    .filter(e=>!ignoredClients.has(e.subject))
     .filter(e=>gatewayEvent(e)||['driver-disconnect','disappearance','roam','band-change','backhaul-gap','radio-reset','dfs'].includes(e.type)).slice(0,6);
   return layout(ctx,'Network overview','overview',`${top('Network overview','Check Wi-Fi health and capture disruptions while they happen.',report(ctx))}
 ${ctx.config.mode==='live'&&!routerReady(ctx.config)?`<section class="notice setup-notice"><div><strong>Router configuration needed</strong><p>Open Settings to add your router and SSH credentials before collection starts.</p></div>${link('/settings','Open settings','button')}</section>`:''}
@@ -542,7 +561,7 @@ ${section('Clients to check',affected.length?table(['Device','AP and band','RSSI
 ${section('Active probes',activeProbes(ctx,probes),'span-two')}
 ${section('Recent observations',`<div class="action-row">${link(showIgnored?'/#recent-observations':'/?show=ignored#recent-observations',
   showIgnored?'Hide ignored observations':'Show ignored observations','button')}</div>
-${observationCards(ctx,cards.slice(0,10),{ignored,showIgnored})}`,'span-two','recent-observations')}
+${observationCards(ctx,cards.slice(0,10),{ignored,ignoredClients,showIgnored})}`,'span-two','recent-observations')}
 ${section('Recent connection and driver events',showEvents(ctx,latestEvents))}
 ${section('Data collection',`<p class="muted">Last successful sample ${h(goodDate?stamp(goodDate,ctx.config.zone):'—')}</p>
   ${statuses.length?table(['Source','Last successful','Status'],statuses.map(s=>[
@@ -666,12 +685,14 @@ function clientDhcp(ctx,record) {
 export function clientDetail(ctx,mac,params) {
   const record=visibleClients(ctx).find(r=>r.mac===mac);
   if (!record) return null;
+  const ignoredClients=ctx.store.ignoredClients();
+  const ignored=ignoredClients.has(mac);
   const r=record.row, profile=record.profile, v=r?.values, meta=r?.meta ?? {};
   const times=timeRange(ctx,params,'6h');
   const key=Object.hasOwn(metrics.client,params.get('metric'))?params.get('metric'):'rssi';
   const [metricTitle,unit]=metrics.client[key];
   const probes=ctx.store.recent('probe').filter(p=>p.meta.mac===mac);
-  const linked=[...probeResults(ctx).values()].filter(result=>result.target.mac===mac);
+  const linked=[...probeResults(ctx,epoch(),ignoredClients).values()].filter(result=>result.target.mac===mac);
   const pSeries=probes.slice(0,6).flatMap(p=>getSeries(ctx,'probe','latency',times.from,times.to,{subject:p.subject}));
   const lossSeries=probes.slice(0,6).flatMap(p=>getSeries(ctx,'probe','loss',times.from,times.to,{subject:p.subject}));
   const marks=ctx.store.incidents(times.from,times.to);
@@ -683,8 +704,11 @@ export function clientDetail(ctx,mac,params) {
   const label=deviceLabel(record);
   const fields=['name','type','location','priority','notes'];
   const address=record.address;
+  const ignoredObservations=ctx.store.ignoredObservations();
+  const cards=ignored?[]:observations(ctx.store,ctx.config,epoch(),mac)
+    .filter(observation=>!ignoredObservations.has(observation.id)).slice(0,24);
   return layout(ctx,label,'clients',`${top(label,[mac,address.ip,addressSource(address,ctx.config.zone)].filter(Boolean).join(' · '),
-    link('/clients','All clients','button'))}
+    `<div class="action-row">${ignored?pill('Ignored','neutral'):''}${link('/clients','All clients','button')}</div>`)}
 <div class="stats">${stat('Association',meta.apName || '—',r?`${r.band} · ${record.active?'Recently observed':'Last seen '+stamp(meta.lastSeen??r.ts,ctx.config.zone)}`:'Awaiting association')}
   <div class="stat"><span class="stat-label">Signal</span><strong>${signalReading(v?.rssi,ctx.config.thresholds.weak)}</strong>
     <span class="stat-foot">Estimated SNR ${h(fmt(v?.snr,'dB'))}</span></div>
@@ -712,7 +736,10 @@ ${pSeries.length?chart(ctx,{rows:pSeries,...times,unit:'ms',title:'Probe respons
 ${lossSeries.length?chart(ctx,{rows:lossSeries,...times,unit:'%',title:'Probe packet loss',markers:marks,gap:100,min:0,max:100}):''}`)}
 ${section('Associated incidents',incidentsList(ctx,related))}
 ${section('Connection history',showEvents(ctx,ctx.store.eventList(times.from,times.to,100,mac)))}
-${section('Observations',observationCards(ctx,observations(ctx.store,ctx.config,epoch(),mac).slice(0,24)))}
+${section('Observations',`<form method="post" action="/observations/visibility" class="action-row">${token(ctx)}
+  <input type="hidden" name="client" value="${h(mac)}"><input type="hidden" name="return" value="client">
+  <button name="action" value="${ignored?'restore':'ignore'}">${ignored?'Clear ignore state':'Ignore alerts and observations'}</button></form>
+  ${ignored?empty('Alerts and observations are ignored for this device.'):observationCards(ctx,cards)}`,'','observations')}
 </div>`);
 }
 export function history(ctx,params) {

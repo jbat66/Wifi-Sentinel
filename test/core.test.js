@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdir,mkdtemp,readFile,rm,writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { generateKeyPairSync } from 'node:crypto';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { Store } from '../src/store.js';
+import { Collector } from '../src/collector.js';
 import { settings } from '../src/config.js';
 import { RouterDecoder,radioFields,stationFields,remoteScript } from '../src/router.js';
 import { parsePing, pingResult } from '../src/probes.js';
@@ -579,6 +582,40 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
   }
 });
 
+test('suspending a probe cancels an in-flight check and resume collects again',async()=>{
+  const store=new Store(':memory:');
+  let requests=0;
+  const server=createServer((req,res)=>{
+    if (++requests>1) res.end('ok');
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const target={label:'Fixture',host:'127.0.0.1',method:'http',path:'/',port:server.address().port,enabled:true};
+  const collector=new Collector({...settings({mode:'live'}),probes:[target]},store);
+  try {
+    const request=once(server,'request',{signal:AbortSignal.timeout(2000)});
+    const running=collector.runProbes();
+    const [,response]=await request;
+    const closed=once(response,'close',{signal:AbortSignal.timeout(2000)});
+    collector.config.probes=[{...target,suspended:true}];
+    collector.refreshProbes();
+    await running;
+    await closed;
+    await collector.runProbes();
+    assert.equal(requests,1);
+    assert.equal(store.recent('probe').length,0);
+    collector.config.probes=[target];
+    await collector.runProbes();
+    assert.equal(requests,2);
+    assert.equal(store.recent('probe')[0].values.success,1);
+  } finally {
+    await collector.stop();
+    server.closeAllConnections();
+    await new Promise(resolve=>server.close(resolve));
+    store.close();
+  }
+});
+
 test('clean live setup, settings and probes persist, logout invalidates the session',async()=>{
   await mkdir('local',{recursive:true});
   const dir=await mkdtemp('local/settings-test-');
@@ -633,6 +670,29 @@ test('clean live setup, settings and probes persist, logout invalidates the sess
     assert.doesNotMatch(JSON.stringify(app.ctx.connection.read()),/OPENSSH/);
     const clientMac='02:00:00:00:00:31';
     app.ctx.store.addDevice({mac:clientMac,name:'Workshop sensor',type:'',location:'',priority:'',notes:''});
+    const devicePath='/clients/'+encodeURIComponent(clientMac);
+    app.ctx.store.record([60,30,0].map(offset=>({
+      ts:observationTs-offset,kind:'client',subject:clientMac,ap:'workshop',band:'5 GHz',values:{rssi:-85,retry:1},
+    })));
+    const deviceAlert=await client.page('/');
+    const weakObservation=deviceAlert.match(/Weak client signal<\/a>[\s\S]*?name="observation" value="([a-f0-9]{64})"/)?.[1];
+    assert.ok(weakObservation);
+    assert.match(deviceAlert,/Client retransmissions are elevated/);
+    assert.equal((await client.submit('/observations/visibility',{observation:weakObservation,action:'ignore'})).status,303);
+    const ignoredDevice=await client.page(devicePath);
+    assert.match(ignoredDevice,/>Ignored<\/span>/);
+    assert.match(ignoredDevice,/>Clear ignore state<\/button>/);
+    assert.doesNotMatch(ignoredDevice,/Client retransmissions are elevated|Weak client signal/);
+    const ignoredOverview=await client.page('/');
+    assert.doesNotMatch(ignoredOverview,/Client retransmissions are elevated|Weak client signal|>Needs attention<\/a>/);
+    const shown=await client.page('/?show=ignored');
+    assert.match(shown,/Client retransmissions are elevated[\s\S]*?name="client" value="02:00:00:00:00:31"/);
+    assert.match(shown,/Weak client signal[\s\S]*?value="restore">Restore/);
+    const clientAction={client:clientMac,return:'client'};
+    assert.equal((await client.submit('/observations/visibility',{...clientAction,action:'restore'})).headers.get('location'),
+      devicePath+'#observations');
+    assert.match(await client.page(devicePath),/Client retransmissions are elevated/);
+    assert.equal((await client.submit('/observations/visibility',{...clientAction,action:'ignore'})).status,303);
     const add='/clients/02%3A00%3A00%3A00%3A00%3A31/probe';
     assert.match(await client.page(add),/Enter the client’s private IPv4 address/);
     const probe={probe_0_label:'Sensor check',probe_0_host:'192.168.1.31',probe_0_group:'wireless',probe_0_method:'icmp',
@@ -676,6 +736,11 @@ test('clean live setup, settings and probes persist, logout invalidates the sess
       assert.deepEqual(stored.map(row=>row.subject),['Archived check','Workshop / temperature']);
     }
     assert.equal((await client.req(edit)).status,404);
+    const temperature='Workshop / temperature';
+    assert.match(await client.page('/probes'),/value="Workshop \/ temperature"[\s\S]*?value="suspend">Suspend[\s\S]*?>Delete<\/a>/);
+    assert.equal((await client.submit('/probes/suspend',{subject:temperature,action:'suspend'},'invalid')).status,400);
+    assert.equal((await client.submit('/probes/suspend',{subject:temperature,action:'suspend'})).headers.get('location'),'/probes');
+    assert.match(await client.page('/probes'),/>Suspended<\/span>[\s\S]*?value="resume">Resume/);
     assert.notEqual(app.ctx.auth.admin().password_hash,uiPassword);
     assert.equal((await client.submit('/logout',{})).headers.get('location'),'/login');
     assert.equal((await client.req('/')).headers.get('location'),'/login');
@@ -687,6 +752,10 @@ test('clean live setup, settings and probes persist, logout invalidates the sess
     app.ctx.store.status('radio',epoch());
     assert.match(await client.page('/'),/No sustained alerts/);
     assert.match(await client.page('/?show=ignored'),/Sustained router CPU load[\s\S]*value="restore">Restore/);
+    assert.match(await client.page(devicePath),/>Clear ignore state<\/button>/);
+    assert.equal((await client.submit('/observations/visibility',{client:clientMac,action:'restore',show:'ignored'})).headers.get('location'),
+      '/?show=ignored#recent-observations');
+    assert.doesNotMatch(await client.page(devicePath),/>Clear ignore state<\/button>/);
     assert.equal((await client.submit('/observations/visibility',{observation,action:'restore',show:'ignored'})).headers.get('location'),
       '/?show=ignored#recent-observations');
     assert.match(await client.page('/'),/>Needs attention<\/a>/);
@@ -695,6 +764,8 @@ test('clean live setup, settings and probes persist, logout invalidates the sess
     assert.equal(app.ctx.config.router.port,2222);
     assert.equal(app.ctx.config.dnsServer,'192.168.1.1');
     assert.match(await client.page('/probes'),/Workshop \/ temperature/);
+    assert.equal(app.ctx.config.probes[1].suspended,true);
+    assert.equal((await client.submit('/probes/suspend',{subject:temperature,action:'resume'})).status,303);
     assert.equal(app.ctx.config.probes.length,2);
     assert.deepEqual(app.ctx.config.probes[1],{label:'Workshop / temperature',host:'192.168.1.32',
       method:'http',port:8081,path:'/status?brief=1',group:'wired',mac:clientMac,enabled:false});
@@ -710,8 +781,25 @@ test('clean live setup, settings and probes persist, logout invalidates the sess
     assert.match(await client.page('/probes'),/href="\/probes\/add">Add probe<\/a>/);
     assert.match(await client.page('/probes/add'),/>Save probe<\/button>/);
     const newProbe={probe_0_label:'Standalone',probe_0_host:'192.168.1.55',probe_0_method:'icmp',
-      probe_0_group:'wired',probe_0_enabled:'1'};
+      probe_0_group:'wired',probe_0_enabled:'1',probe_0_mac:clientMac};
     assert.equal((await client.submit('/probes/add',newProbe)).headers.get('location'),'/probes?saved=yes');
+    app.ctx.store.record([60,30,0].map(offset=>({ts:epoch()-1-offset,kind:'probe',subject:'Standalone',
+      values:{success:0,loss:100},meta:{host:'192.168.1.55',method:'icmp'}})));
+    const failingProbes=await client.page('/');
+    assert.match(failingProbes,/Repeated probe failures/);
+    assert.match(failingProbes,/Probes needing attention<\/span><strong>2<\/strong>/);
+    await client.submit('/observations/visibility',{...clientAction,action:'ignore'});
+    const mutedProbe=await client.page('/');
+    assert.doesNotMatch(mutedProbe,/Repeated probe failures|ICMP packet loss/);
+    assert.match(mutedProbe,/Probes needing attention<\/span><strong>1<\/strong>/);
+    assert.match(await client.page('/?show=ignored'),/Repeated probe failures<\/a>[\s\S]*?name="client" value="02:00:00:00:00:31"/);
+    assert.equal(app.ctx.config.probes.find(probe=>probe.label==='Standalone').suspended,undefined);
+    await client.submit('/observations/visibility',{...clientAction,action:'restore'});
+    assert.match(await client.page('/'),/Repeated probe failures/);
+    await client.submit('/probes/suspend',{subject:'Standalone',action:'suspend'});
+    assert.doesNotMatch(await client.page('/'),/Repeated probe failures|ICMP packet loss/);
+    assert.match(await client.page('/probes'),/Standalone[\s\S]*?>Suspended<\/span>/);
+    assert.equal(app.ctx.config.probes.find(probe=>probe.label==='Standalone').enabled,true);
     assert.match(await client.page('/probes'),/href="\/probes\/delete\?subject=Standalone"/);
     assert.match(await client.page('/probes/edit?subject=Standalone'),/>Delete probe<\/a>/);
     const deleteUrl='/probes/delete?subject=Workshop+%2F+temperature';

@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { epoch } from './metrics.js';
 import { dnsIdentity } from './dns.js';
 import { isDhcpEvent } from './dhcp.js';
+import { macPattern } from './config.js';
+import { probeMonitored } from './probes.js';
 
 const identity = row => `${row.kind}|${row.subject}|${row.ap}|${row.band}`;
 const observationId=(...parts)=>createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -25,11 +27,19 @@ const print=value=>Number.isFinite(value)?Number(value.toFixed(2)).toString():'�
 const label=(row,names,dns)=> names.get(row.subject)?.name
   || dns.get(dnsIdentity(row.subject,row.meta.ip?.trim()))?.hostname || row.meta.name || row.meta.apName || row.subject;
 
+export function observationClient(observation) {
+  const mac=observation.clientMac || (observation.kind==='client'?observation.subject:'');
+  return macPattern.test(mac ?? '')?mac.toUpperCase():'';
+}
+
 export function observations(store,config,now=epoch(),subject='') {
+  const ignored=store.ignoredClients();
+  if (ignored.has(subject)) return [];
   const rows=store.raw(now-900,now,undefined,subject,15000);
   const grouped=new Map();
   const names=store.devices();
   const dns=store.dnsNames(config.dnsServer);
+  const probes=new Map(config.probes.map(target=>[target.label,target]));
   for (const row of rows) {
     const key=identity(row);
     grouped.set(key,[...(grouped.get(key) ?? []),row].slice(-32));
@@ -40,6 +50,10 @@ export function observations(store,config,now=epoch(),subject='') {
   for (const records of grouped.values()) {
     const last=records.at(-1);
     if (last.kind==='gateway' && last.ap!==config.firewall.host) continue;
+    const target=last.kind==='probe'?probes.get(last.subject):undefined;
+    if (last.kind==='probe' && (target?!probeMonitored(target):config.mode!=='demo')) continue;
+    const clientMac=last.kind==='client'?last.subject:last.kind==='probe'?target?.mac ?? last.meta.mac:'';
+    if (ignored.has(clientMac)) continue;
     const interval=(config.intervals[last.kind] ?? config.intervals.client)/1000;
     if (now-last.ts>Math.max(180,interval*2.1)) continue;
     for (const [kind,key,setting,direction,title,action] of rules) {
@@ -53,7 +67,7 @@ export function observations(store,config,now=epoch(),subject='') {
       if (!values.every(value=>direction==='low'?value<=limit:value>=limit)) continue;
       observations.push({id:observationId(kind,key,last.subject,last.ap,last.band),title,level:'Observed threshold',confidence:'Measured',
         evidence:`${label(last,names,dns)}${last.band?' · '+last.band:''} · ${min} samples from ${print(Math.min(...values))} to ${print(Math.max(...values))} (threshold ${print(limit)}).`,action,
-        subject:last.subject,kind,key,ts:lastReadings.at(-1).ts});
+        subject:last.subject,kind,key,clientMac,ts:lastReadings.at(-1).ts});
       if (kind==='client' && key==='retry') {
         const clients=affected.get(last.band) ?? new Map();
         clients.set(last.subject,Math.max(clients.get(last.subject) ?? 0,lastReadings.at(-1).ts));
@@ -65,7 +79,7 @@ export function observations(store,config,now=epoch(),subject='') {
       observations.push({id:observationId('probe','repeated-failures',last.subject,last.ap,last.band),
         title:'Repeated probe failures',level:'Observed threshold',confidence:'Measured',
         evidence:`${last.subject} · ${min} consecutive ${last.meta.method?.toUpperCase()} probe failures.`,
-        action:'Compare a wired target and verify whether the device accepts this probe method.',subject:last.subject,kind:'probe',ts:last.ts});
+        action:'Compare a wired target and verify whether the device accepts this probe method.',subject:last.subject,kind:'probe',clientMac,ts:last.ts});
     }
   }
   for (const [band,clients] of affected) if (clients.size>=2) observations.unshift({
@@ -75,7 +89,7 @@ export function observations(store,config,now=epoch(),subject='') {
     evidence:`${clients.size} clients on ${band} crossed the retry threshold during the recent window.`,
     action:'Compare channel busy and overlapping activity against the same client RSSI trends.',
   });
-  const events=store.eventList(now-900,now,500,subject);
+  const events=store.eventList(now-900,now,500,subject).filter(event=>!ignored.has(event.subject));
   const movement=Map.groupBy(events.filter(event=>event.type==='roam'),e=>e.subject);
   for (const [mac,list] of movement) if (list.length>=config.thresholds.roam) observations.push({
     id:observationId('roam',mac),

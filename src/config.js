@@ -67,7 +67,8 @@ export function probeSettings(entries = []) {
     if (!['wired','wireless','other'].includes(group)) throw new Error('Invalid probe group');
     const mac = p.mac ? text(p.mac, 'probe MAC').toUpperCase() : '';
     if (mac && !macPattern.test(mac)) throw new Error('Invalid probe MAC');
-    return { label, method, host: p.host, port, path, mac, group, enabled: p.enabled !== false };
+    return { label, method, host: p.host, port, path, mac, group, enabled: p.enabled !== false,
+      ...(p.suspended===true?{suspended:true}:{}) };
   });
   if (new Set(probes.map(p => p.label)).size !== probes.length) throw new Error('Configure up to 40 probes with unique labels');
   return probes;

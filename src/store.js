@@ -57,6 +57,9 @@ export class Store {
       CREATE TABLE IF NOT EXISTS ignored_observations(
         id TEXT PRIMARY KEY, ignored_at INTEGER NOT NULL, observation TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS ignored_clients(
+        mac TEXT PRIMARY KEY, ignored_at INTEGER NOT NULL, observations TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS client_dns(
         mac TEXT, address TEXT, resolver TEXT NOT NULL, hostname TEXT NOT NULL, checked INTEGER NOT NULL,
         PRIMARY KEY(mac,address)
@@ -299,6 +302,24 @@ export class Store {
   }
   restoreObservation(id) {
     this.db.prepare('DELETE FROM ignored_observations WHERE id=?').run(id);
+  }
+  ignoredClients() {
+    return new Map(this.db.prepare('SELECT mac,ignored_at,observations FROM ignored_clients ORDER BY ignored_at DESC,mac').all()
+      .map(row=>[row.mac,{at:row.ignored_at,observations:parseJson(row.observations,[])}]));
+  }
+  ignoreClient(mac,observations) {
+    this.db.prepare('INSERT OR IGNORE INTO ignored_clients VALUES(?,?,?)').run(mac,epoch(),JSON.stringify(observations));
+  }
+  restoreClient(mac) {
+    this.atomic(()=>{
+      this.db.prepare('DELETE FROM ignored_clients WHERE mac=?').run(mac);
+      this.db.prepare(`DELETE FROM ignored_observations WHERE json_extract(observation,'$.clientMac')=?
+        OR (json_extract(observation,'$.kind')='client' AND json_extract(observation,'$.subject')=?)`).run(mac,mac);
+    });
+  }
+  knowsClient(mac) {
+    return Boolean(this.db.prepare(`SELECT 1 FROM devices WHERE mac=?
+      UNION ALL SELECT 1 FROM current_samples WHERE kind='client' AND subject=? LIMIT 1`).get(mac,mac));
   }
   rollups(now) {
     for (const [index, step] of seconds.entries()) {

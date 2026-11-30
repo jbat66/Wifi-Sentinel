@@ -35,6 +35,7 @@ export function pingResult(error,stdout='',stderr='',windows=false) {
 }
 const elapsed = started => Math.round((performance.now()-started)*10)/10;
 const failed = detail => ({values:{success:0},detail});
+export const probeMonitored = target => target.enabled && !target.suspended;
 
 export function probe(target, stop) {
   const signal=AbortSignal.any([stop,AbortSignal.timeout(target.method==='icmp'?6000:4300)]);
