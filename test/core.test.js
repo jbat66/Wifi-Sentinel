@@ -399,11 +399,29 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     const path=created.headers.get('location'), id=Number(path.split('/').at(-1));
     assert.ok(app.ctx.store.incident(id).start);
     const edited=await submit(path,{start:timeField(epoch()-60,config.zone),end:'',
-      band:'2.4 GHz',severity:'High',description:'<b>Camera outage</b>',device:'02:00:00:00:00:12'});
+      band:'Both',severity:'High',description:'<b>Camera outage</b>',device:'02:00:00:00:00:12'});
     assert.equal(edited.status,303);
+    app.ctx.store.record([
+      {ts:epoch()-1,kind:'radio',subject:'incident-sort-24',ap:'SORT24',band:'2.4 GHz',values:{busy:2},meta:{apName:'Sort Radio A'}},
+      {ts:epoch()-1,kind:'radio',subject:'incident-sort-5',ap:'SORT5',band:'5 GHz',values:{busy:10},meta:{apName:'Sort Radio B'}},
+    ]);
     const page=await (await req(path)).text();
     assert.match(page,/&lt;b&gt;Camera outage&lt;\/b&gt;/);
     assert.doesNotMatch(page,/<b>Camera outage<\/b>/);
+    assert.match(page,/>Channel busy · Sort Radio A<\/td><td>2\.4 GHz<\/td>/);
+    const timeline=path+'?kind=client&metric=rssi&subject=02%3A00%3A00%3A00%3A00%3A12';
+    for (const sort of ['band','during']) {
+      for (const dir of ['asc','desc']) {
+        const sorted=await client.page(timeline+'&sort='+sort+'&dir='+dir);
+        const next=dir==='asc'?'desc':'asc';
+        assert.ok(sorted.includes(`aria-sort="${dir==='asc'?'ascending':'descending'}"`));
+        assert.ok(sorted.includes(`kind=client&amp;metric=rssi&amp;subject=02%3A00%3A00%3A00%3A00%3A12&amp;sort=${sort}&amp;dir=${next}#baseline-comparison`));
+        const comparison=sorted.split('id="baseline-comparison"')[1];
+        const a=comparison.indexOf('Channel busy · Sort Radio A'),b=comparison.indexOf('Channel busy · Sort Radio B');
+        assert.ok(a>=0 && b>=0);
+        assert.equal(a<b,dir==='asc');
+      }
+    }
     assert.equal((await submit(path+'/resolve',{})).status,303);
     assert.ok(app.ctx.store.incident(id).end);
     assert.equal((await (await req(path+'/export')).json()).incident.id,id);

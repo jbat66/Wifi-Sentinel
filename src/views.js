@@ -615,6 +615,12 @@ const clientSort={
   signal:r=>r.row?.values.rssi,tx:r=>r.row?.values.txRate,rx:r=>r.row?.values.rxRate,
 };
 const collation=new Intl.Collator('en-US',{numeric:true,sensitivity:'base'});
+function compareColumn(left,right,dir) {
+  const missingLeft=left==null || left==='',missingRight=right==null || right==='';
+  if (missingLeft || missingRight) return Number(missingLeft)-Number(missingRight);
+  const difference=typeof left==='number'?left-right:collation.compare(left,right);
+  return difference*(dir==='asc'?1:-1);
+}
 function signalReading(value,weak) {
   if (!Number.isFinite(value)) return '—';
   const level=value<=weak?'Weak':value>=weak+5?'Good':'Fair';
@@ -632,11 +638,7 @@ export function clients(ctx,params) {
   const dir=['asc','desc'].includes(params.get('dir'))?params.get('dir'):sort==='last'?'desc':'asc';
   const order=(a,b)=>{
     if (!sort) return Number(b.active)-Number(a.active)||collation.compare(deviceLabel(a),deviceLabel(b));
-    const left=clientSort[sort](a),right=clientSort[sort](b);
-    const missingLeft=left==null || left==='',missingRight=right==null || right==='';
-    if (missingLeft || missingRight) return Number(missingLeft)-Number(missingRight)||collation.compare(a.mac,b.mac);
-    const difference=typeof left==='number'?left-right:collation.compare(left,right);
-    return difference*(dir==='asc'?1:-1)||collation.compare(a.mac,b.mac);
+    return compareColumn(clientSort[sort](a),clientSort[sort](b),dir)||collation.compare(a.mac,b.mac);
   };
   const visible=all.filter(i=>(!ap || i.row?.ap===ap) && (!band || i.row?.band===band)
     && (attached!=='yes'||i.active) && (attached!=='no'||!i.active)
@@ -813,7 +815,26 @@ export function incidentDetail(ctx,incident,params) {
     from:a.from,to:a.to,title:caption,unit,markers:[incident],gap:freshAge(ctx,chartKind,90),
     min:chartKey==='busy'||chartKey==='loss'?0:undefined,max:chartKey==='busy'||chartKey==='loss'?100:undefined,
     duration:chartKind==='client'&&chartKey==='age'});
-  const tables=a.results.slice(0,60).map(x=>[h(`${x.title} · ${x.label}${x.band?' · '+x.band:''}`),
+  const measurement=row=>`${row.title} · ${row.label}`;
+  const columns=[
+    ['measurement','Measurement',measurement],['band','Band',row=>row.band],['before','Before',row=>row.before],
+    ['baseline','Baseline',row=>row.baseline],['during','During',row=>row.during],['after','After',row=>row.after],
+    ['samples','Samples during / baseline',row=>row.n],
+  ];
+  const sort=columns.find(([key])=>key===params.get('sort'));
+  const dir=params.get('dir')==='desc'?'desc':'asc';
+  const headers=columns.map(([key,label])=>({
+    label,direction:sort?.[0]===key?dir:'',
+    href:query(incidentUrl(incident.id),{kind:chartKind,metric:chartKey,subject:selected,
+      sort:key,dir:sort?.[0]===key && dir==='asc'?'desc':'asc'})+'#baseline-comparison',
+  }));
+  const comparisons=a.results.slice(0,60);
+  if (sort) {
+    const [key,,value]=sort;
+    comparisons.sort((x,y)=>compareColumn(value(x),value(y),dir)
+      || (key==='samples'?compareColumn(x.baselineCount,y.baselineCount,dir):0));
+  }
+  const tables=comparisons.map(x=>[h(measurement(x)),h(x.band || '—'),
     ...[x.before,x.baseline,x.during,x.after].map(value=>h(fmt(value,metrics[x.kind][x.key]?.[1],2))),
     h(`${x.n} / ${x.baselineCount} · ${x.confidence}`)]);
   return layout(ctx,incident.description || 'Network problem','incidents',`${top(incident.description || 'Network problem',
@@ -826,13 +847,14 @@ ${stat('Investigation context',`${incident.before_s/60}m / ${incident.after_s/60
 ${stat('Affected devices',String(incident.devices.length),incident.symptoms.length?`${incident.symptoms.length} recorded symptoms`:'No symptoms entered')}</div>
 <div class="dashboard-grid">
 ${section('Incident timeline',`<form class="filters" method="get">
+${sort?`<input type="hidden" name="sort" value="${sort[0]}"><input type="hidden" name="dir" value="${dir}">`:''}
 <label>Source<select name="kind" data-kind>${Object.keys(metrics).map(k=>option(k,sourceLabel(k),chartKind)).join('')}</select></label>
 <label>Measurement<select name="metric">${Object.entries(metrics[chartKind]).map(([k,[name]])=>option(k,name,chartKey)).join('')}</select></label>
 <label>Target<select name="subject">${option('','All targets',chartSubject)}${subjects.map(s=>option(s,ctx.store.devices().get(s)?.name||s,chartSubject)).join('')}</select></label>
 <button>Apply</button></form><h3>${h(caption)}</h3>${main}`,'span-two')}
 ${section('Possible contributing factors',a.factors.length?observationCards(ctx,a.factors):empty('The available evidence is insufficient to identify a contributing factor.'),'span-two')}
 ${section('Comparison with baseline',`<p class="muted">Baseline ${h(stamp(a.baselineStart,ctx.config.zone))} to ${h(stamp(a.baselineEnd,ctx.config.zone))}. Other reported incident periods are excluded.</p>
-${tables.length?table(['Measurement','Before','Baseline','During','After','Samples during / baseline'],tables):empty('Collect more measurements around the incident to build a comparison.')}`,'span-two')}
+${tables.length?table(headers,tables):empty('Collect more measurements around the incident to build a comparison.')}`,'span-two','baseline-comparison')}
 ${section('Relevant system and wireless events',showEvents(ctx,a.events.slice(0,150)))}
 ${section('Incident details',`<form class="stack" method="post" action="${incidentUrl(incident.id)}">${token(ctx)}
 <label>Description<input name="description" maxlength="200" value="${h(incident.description)}"></label>
