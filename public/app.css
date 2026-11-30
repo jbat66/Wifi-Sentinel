@@ -17,6 +17,8 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .primary:hover{background:var(--accent-hover);color:white}
 .danger{background:var(--warn);border-color:var(--warn);color:white}
 .danger:hover{background:#803515;color:white}
+button.ignore-active{background:#fff1c6;border-color:#c49a3b;color:#624300}
+button.ignore-active:hover{background:#ffe7a3;color:#553a00}
 .rail{position:fixed;inset:0 auto 0 0;width:218px;background:var(--rail);color:var(--rail-ink);display:flex;flex-direction:column;padding:1.4rem .9rem;overflow-y:auto;z-index:2}
 .brand{display:flex;align-items:center;gap:.7rem;padding:.55rem .4rem;color:var(--rail-ink);text-decoration:none;font-size:1.18rem;letter-spacing:-.03em;white-space:nowrap}
 .brand:hover{color:white}
@@ -48,8 +50,8 @@ p{margin:.6rem 0}
 .good-text strong{color:var(--accent)}
 .dashboard-grid{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(0,1fr);align-items:start;gap:1rem}
 .panel{min-width:0;padding:1.1rem clamp(.85rem,1.8vw,1.4rem);border:1px solid var(--line);border-radius:12px;background:var(--surface);margin:0 0 1rem}
-.overview-sidebar{display:grid;gap:1rem}
-.dashboard-grid>.panel,.overview-sidebar>.panel{margin:0}
+.panel-stack{display:grid;gap:1rem;min-width:0}
+.dashboard-grid>.panel,.panel-stack>.panel{margin:0}
 .span-two{grid-column:1/-1}
 .pill{display:inline-flex;align-items:center;max-width:100%;gap:.35rem;border-radius:100px;padding:.24rem .56rem;background:#eef1ef;color:#435950;font-size:.81rem;font-weight:700;line-height:1.3}
 .pill.good{color:#075e49;background:#daf0e5}.pill.warn{color:#873314;background:var(--warn-bg)}
@@ -57,6 +59,8 @@ p{margin:.6rem 0}
 .collection-table .pill{max-width:none;white-space:nowrap}
 .radio-grid{display:grid;grid-template-columns:1fr 1fr;gap:.75rem}
 .radio-tile{min-width:0;padding:.8rem;background:var(--paper);border:1px solid var(--line);border-radius:10px}
+.radio-busy-elevated{background:#fff3cd;border-color:#d5b55e}
+.radio-busy-high{background:#fce3e3;border-color:#d88989}
 .metric-head{display:flex;justify-content:space-between;align-items:center;gap:.3rem;flex-wrap:wrap}
 .radio-value{font-size:2.1rem;font-weight:750;letter-spacing:-.05em;line-height:1.12;margin-top:.45rem}
 meter.meter{display:block;width:100%;height:.8rem;margin:.45rem 0 .55rem}

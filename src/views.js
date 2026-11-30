@@ -391,11 +391,12 @@ function radioTile(ctx,band,list,notes,clientCount) {
   const latestBusy=ctx.store.raw(epoch()-freshAge(ctx,'radio'),epoch(),'radio',band==='2.4 GHz'?'wl0':'wl1',100)
     .findLast(r=>Number.isFinite(r.values.busy));
   const busy=latestBusy?.values.busy;
+  const busyStyle=busy>90?' radio-busy-high':busy>75?' radio-busy-elevated':'';
   const down=newest('up')===0;
   const busyProblem=notes.some(n=>n.key==='busy' && n.subject===(band==='2.4 GHz'?'wl0':'wl1'));
   const label=busy===undefined?'Awaiting sample':down?'Radio down':busyProblem?'Sustained load':busy>=ctx.config.thresholds.busy?'High at last sample':'Normal range';
   const router=latestBusy?.values ?? {};
-  return `<article class="radio-tile"><div class="metric-head"><h3>${h(band)}</h3>${pill(label,busy===undefined?'neutral':down||busyProblem?'warn':'good')}</div>
+  return `<article class="radio-tile${busyStyle}"><div class="metric-head"><h3>${h(band)}</h3>${pill(label,busy===undefined?'neutral':down||busyProblem?'warn':'good')}</div>
     <div class="radio-value">${h(fmt(busy,'%'))}</div><span class="muted">Channel busy</span>
     <meter class="meter" aria-label="Channel busy" min="0" max="100" value="${Number.isFinite(busy)?Math.max(0,Math.min(busy,100)):0}"></meter>
     <div class="radio-meta"><span>Ch ${h(fmt(router.channel))} · ${h(fmt(router.width,'MHz'))}</span>
@@ -542,15 +543,16 @@ ${ctx.config.mode==='live'&&!routerReady(ctx.config)?`<section class="notice set
   `CPU · ${fmt(system?.values.memory,'%')} memory`)}${stat('Probes needing attention',probes.some(probe=>probe.row)?String(needsAttention):'—',
   waiting?`${waiting} waiting for first check`:probes.length?'Latest probe results':'No probes configured',needsAttention?'warn-text':'')}</div>
 <div class="dashboard-grid">
+<div class="panel-stack">
 ${section('Wi-Fi radios',`<div class="radio-grid">${wifiBands.map(b=>radioTile(ctx,b,radioLatest(ctx,b),list,clientsByBand.get(b)?.length ?? 0)).join('')}</div>
 <div class="section-line"><h3>Channel busy</h3>${link('/history','View history','text-link')}</div>
 ${chart(ctx,{rows:data,from:start,to:now,unit:'%',min:0,max:100,title:'Channel busy by frequency band',markers:ctx.store.incidents(start,now)})}`)}
-<div class="overview-sidebar">
+${section('AiMesh & backhaul',meshOverview(ctx,now))}
+</div>
+<div class="panel-stack">
   ${section('Incidents',`${incidentsList(ctx,ctx.store.incidents(),true)}<div class="panel-link">${link('/incidents','View all incidents','text-link')}</div>`)}
   ${ctx.config.firewall.host?section('pfSense firewall',`<p>${h(ctx.config.firewall.name)} · ${h(ctx.config.firewall.host)}</p>
     ${link('/pfsense','Firewall and gateway status','button')}`):''}
-</div>
-${section('AiMesh & backhaul',meshOverview(ctx,now))}
 ${section('Clients to check',affected.length?table(['Device','AP and band','RSSI','Retries / packet'],affected.map(row=>{
   const {ip}=clientAddress(row,arp,leases);
   const name=devices.get(row.subject)?.name || dns.get(dnsIdentity(row.subject,ip))?.hostname
@@ -558,6 +560,7 @@ ${section('Clients to check',affected.length?table(['Device','AP and band','RSSI
   return [link(detailUrl(row.subject),name),h(`${row.meta.apName||row.ap} · ${row.band}`),
     h(fmt(row.values.rssi,'dBm')),h(fmt(row.values.retry,'',2))];
 })):empty('No current client readings crossed the signal or retry threshold.'))}
+</div>
 ${section('Active probes',activeProbes(ctx,probes),'span-two')}
 ${section('Recent observations',`<div class="action-row">${link(showIgnored?'/#recent-observations':'/?show=ignored#recent-observations',
   showIgnored?'Hide ignored observations':'Show ignored observations','button')}</div>
@@ -715,12 +718,21 @@ export function clientDetail(ctx,mac,params) {
   ${stat('PHY link rates',fmt(v?.txRate,'Mbps'),`RX ${fmt(v?.rxRate,'Mbps')}`)}
   ${stat('Retries per packet',fmt(v?.retry,'',2),`${fmt(v?.txFail,'/s',2)} TX failures`)}</div>
 <div class="dashboard-grid">
+<div class="panel-stack">
 ${section('Connection measurements',`<form class="filters" method="get">${rangeInputs(ctx,times)}<label>Measurement<select name="metric">
   ${Object.entries(metrics.client).map(([m,[l]])=>option(m,l,key)).join('')}</select></label><button>Apply</button></form>
   ${times.error?`<p class="form-message" role="alert">${h(times.error)}</p>`:''}
   ${chart(ctx,{rows:getSeries(ctx,'client',key,times.from,times.to,{subject:mac}),...times,unit,
     title:metricTitle,markers:marks,gap:100,duration:key==='age',signalDirection:key==='rssi'})}
   <p class="muted">${h([meta.iface,meta.auth,meta.protocol,meta.powerSave,meta.source].filter(Boolean).join(' · '))}</p>`)}
+${clientDhcp(ctx,record)}
+${section('Associated incidents',incidentsList(ctx,related))}
+${section('Observations',`<form method="post" action="/observations/visibility" class="action-row">${token(ctx)}
+  <input type="hidden" name="client" value="${h(mac)}"><input type="hidden" name="return" value="client">
+  <button${ignored?' class="ignore-active"':''} name="action" value="${ignored?'restore':'ignore'}">${ignored?'Clear ignore state':'Ignore alerts and observations'}</button></form>
+  ${ignored?empty('Alerts and observations are ignored for this device.'):observationCards(ctx,cards)}`,'','observations')}
+</div>
+<div class="panel-stack">
 ${section('Device settings',`<dl class="device-identity"><dt>Hostname</dt><dd>${h(record.hostname || '—')}</dd>
   ${record.hostnameSource.startsWith('pfSense')?`<dt>Hostname source</dt><dd>${h(record.hostnameSource)}</dd>`:''}
   <dt>Manufacturer</dt><dd>${h(record.manufacturer || '—')}</dd></dl>
@@ -729,17 +741,12 @@ ${section('Device settings',`<dl class="device-identity"><dt>Hostname</dt><dd>${
     ${field==='notes'?`<textarea name="notes" maxlength="1000">${h(profile.notes)}</textarea>`
       :`<input name="${field}" value="${h(profile[field])}" maxlength="120">`}</label>`).join('')}
   <button class="primary">Save device</button></form>`)}
-${clientDhcp(ctx,record)}
 ${section('Active monitoring',`<div class="action-row">${link(`${detailUrl(mac)}/probe`,'Add probe','button')}</div>
 ${linked.length?activeProbes(ctx,linked):empty('No probes are linked to this client.')}
 ${pSeries.length?chart(ctx,{rows:pSeries,...times,unit:'ms',title:'Probe response time',markers:marks,gap:100}):''}
 ${lossSeries.length?chart(ctx,{rows:lossSeries,...times,unit:'%',title:'Probe packet loss',markers:marks,gap:100,min:0,max:100}):''}`)}
-${section('Associated incidents',incidentsList(ctx,related))}
 ${section('Connection history',showEvents(ctx,ctx.store.eventList(times.from,times.to,100,mac)))}
-${section('Observations',`<form method="post" action="/observations/visibility" class="action-row">${token(ctx)}
-  <input type="hidden" name="client" value="${h(mac)}"><input type="hidden" name="return" value="client">
-  <button name="action" value="${ignored?'restore':'ignore'}">${ignored?'Clear ignore state':'Ignore alerts and observations'}</button></form>
-  ${ignored?empty('Alerts and observations are ignored for this device.'):observationCards(ctx,cards)}`,'','observations')}
+</div>
 </div>`);
 }
 export function history(ctx,params) {

@@ -520,7 +520,7 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     assert.equal((await submit(firewallPath,{host:'10.0.0.1',user:'monitor',port:'2222',sudoReads:'1'})).headers.get('location'),
       '/settings/pfsense?saved=yes');
     assert.equal(app.ctx.connection.readFirewall().config.sudoReads,true);
-    assert.match(await client.page('/'),/<div class="overview-sidebar">\s*<section[^>]*><h2>Incidents<\/h2>[\s\S]*?<\/section>\s*<section[^>]*><h2>pfSense firewall<\/h2>/);
+    assert.match(await client.page('/'),/<div class="panel-stack">\s*<section[^>]*><h2>Incidents<\/h2>[\s\S]*?<\/section>\s*<section[^>]*><h2>pfSense firewall<\/h2>[\s\S]*?<\/section>\s*<section[^>]*><h2>Clients to check<\/h2>/);
     assert.equal((await readFile(app.ctx.config.firewall.knownHosts,'utf8')).trim(),'[10.0.0.1]:2222 '+firewallKey.public);
     assert.doesNotMatch(JSON.stringify(app.ctx.connection.readFirewall()),/OPENSSH/);
     const savedFirewall=await client.page(firewallPath);
@@ -545,6 +545,7 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     assert.match(dhcpClient,/10\.0\.0\.52 · pfSense DHCP lease/);
     assert.match(dhcpClient,/<dt>Hostname<\/dt><dd>dhcp-sensor<\/dd>/);
     assert.match(dhcpClient,/>Lease expires</);
+    assert.match(dhcpClient,/<h2>pfSense DHCP<\/h2>[\s\S]*?<\/section>\s*<section[^>]*><h2>Associated incidents<\/h2>[\s\S]*?<\/section>\s*<section[^>]*><h2>Observations<\/h2>/);
     assert.match(dhcpClient,/10\.0\.0\.53[\s\S]*reserved-sensor[\s\S]*Storage sensor/);
     assert.match(dhcpClient,/DHCP request rejected/);
     assert.match(await client.page('/clients?q=reserved-sensor&attached=no'),/dhcp-sensor/);
@@ -652,6 +653,18 @@ test('clean live setup, settings and probes persist, logout invalidates the sess
     const observation=healthPage.match(/name="observation" value="([a-f0-9]{64})"/)?.[1];
     assert.ok(observation);
     assert.match(healthPage,/>Needs attention<\/a>/);
+    const radios=(ts,busy24,busy5)=>app.ctx.store.record([
+      {ts,kind:'radio',subject:'wl0',band:'2.4 GHz',values:{busy:busy24}},
+      {ts,kind:'radio',subject:'wl1',band:'5 GHz',values:{busy:busy5}},
+    ]);
+    radios(observationTs-10,75,90);
+    const thresholdRadios=await client.page('/');
+    assert.match(thresholdRadios,/<article class="radio-tile"><div class="metric-head"><h3>2\.4 GHz/);
+    assert.match(thresholdRadios,/<article class="radio-tile radio-busy-elevated"><div class="metric-head"><h3>5 GHz/);
+    radios(observationTs,75.1,90.1);
+    const busyRadios=await client.page('/');
+    assert.match(busyRadios,/<article class="radio-tile radio-busy-elevated"><div class="metric-head"><h3>2\.4 GHz/);
+    assert.match(busyRadios,/<article class="radio-tile radio-busy-high"><div class="metric-head"><h3>5 GHz/);
     assert.equal((await client.submit('/observations/visibility',{observation,action:'ignore'},'invalid')).status,400);
     assert.equal((await client.submit('/observations/visibility',{observation,action:'ignore'})).headers.get('location'),'/#recent-observations');
     const quiet=await client.page('/');
@@ -681,7 +694,7 @@ test('clean live setup, settings and probes persist, logout invalidates the sess
     assert.equal((await client.submit('/observations/visibility',{observation:weakObservation,action:'ignore'})).status,303);
     const ignoredDevice=await client.page(devicePath);
     assert.match(ignoredDevice,/>Ignored<\/span>/);
-    assert.match(ignoredDevice,/>Clear ignore state<\/button>/);
+    assert.match(ignoredDevice,/<button class="ignore-active" name="action" value="restore">Clear ignore state<\/button>/);
     assert.doesNotMatch(ignoredDevice,/Client retransmissions are elevated|Weak client signal/);
     const ignoredOverview=await client.page('/');
     assert.doesNotMatch(ignoredOverview,/Client retransmissions are elevated|Weak client signal|>Needs attention<\/a>/);
@@ -691,7 +704,9 @@ test('clean live setup, settings and probes persist, logout invalidates the sess
     const clientAction={client:clientMac,return:'client'};
     assert.equal((await client.submit('/observations/visibility',{...clientAction,action:'restore'})).headers.get('location'),
       devicePath+'#observations');
-    assert.match(await client.page(devicePath),/Client retransmissions are elevated/);
+    const restoredDevice=await client.page(devicePath);
+    assert.match(restoredDevice,/Client retransmissions are elevated/);
+    assert.match(restoredDevice,/<button name="action" value="ignore">Ignore alerts and observations<\/button>/);
     assert.equal((await client.submit('/observations/visibility',{...clientAction,action:'ignore'})).status,303);
     const add='/clients/02%3A00%3A00%3A00%3A00%3A31/probe';
     assert.match(await client.page(add),/Enter the client’s private IPv4 address/);
