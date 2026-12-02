@@ -37,7 +37,7 @@ const link=(href,caption,style='')=>`<a${style?` class="${style}"`:''} href="${h
 const empty=(message='Waiting for data.')=>`<p class="empty">${h(message)}</p>`;
 const top=(title,description,action='')=>`<header class="page-head"><div><h1>${h(title)}</h1><p>${h(description)}</p></div>${action}</header>`;
 const query=(path,params)=>`${path}?${new URLSearchParams(Object.entries(params).filter(([,value])=>value!=='' && value!==undefined && value!==null))}`;
-const probeHistoryFilters=params=>Object.fromEntries(['metric','range','from','to','ap','band'].map(key=>[key,params.get(key)]));
+const probeHistoryFilters=params=>Object.fromEntries(['metric','range','from','to','end','ap','band'].map(key=>[key,params.get(key)]));
 const probeEditUrl=(subject,params)=>query('/probes/edit',{subject,...probeHistoryFilters(params)});
 const probeDeleteUrl=(subject,params)=>query('/probes/delete',{subject,...(params?probeHistoryFilters(params):{})});
 export const probeHistoryUrl=(subject,params,saved)=>query('/history',
@@ -363,11 +363,16 @@ export function timeRange(ctx,params,defaultRange='1h') {
     return {range,from,to};
   }
   const choice=Object.hasOwn(durationRanges,range)?range:defaultRange;
-  return {range:choice,from:now-durationRanges[choice],to:now};
+  const requestedEnd=params.get('end');
+  const anchor=/^[1-9]\d{0,9}$/.test(requestedEnd ?? '') && Number(requestedEnd)<=now &&
+    (!params.has('anchorRange') || params.get('anchorRange')===choice)?Number(requestedEnd):undefined;
+  const to=anchor ?? now;
+  return {range:choice,from:to-durationRanges[choice],to,anchor};
 }
 const rangeLabels={'15m':'Last 15 minutes','1h':'Last hour','6h':'Last 6 hours','24h':'Last 24 hours','7d':'Last 7 days',
   '30d':'Last 30 days','90d':'Last 90 days','1y':'Last year',custom:'Custom time range'};
 const rangeInputs=(ctx,range)=>`<label>Time range<select name="range">${Object.entries(rangeLabels).map(([id,l])=>option(id,l,range.range)).join('')}</select></label>
+  ${range.anchor?`<input type="hidden" name="end" value="${range.anchor}"><input type="hidden" name="anchorRange" value="${h(range.range)}">`:''}
   <label class="custom-time">From <input name="from" value="${h(timeField(range.from,ctx.config.zone))}" maxlength="28"></label>
   <label class="custom-time">To <input name="to" value="${h(timeField(range.to,ctx.config.zone))}" maxlength="28"></label>`;
 function observationCards(ctx,list,management) {
@@ -767,6 +772,23 @@ ${section('Connection history',showEvents(ctx,ctx.store.eventList(times.from,tim
 </div>
 </div>`);
 }
+function historyChart(ctx,times,filters,options) {
+  const graph=chart(ctx,{...times,...options});
+  if (times.range==='custom' || times.error) return graph;
+  const duration=durationRanges[times.range];
+  const period=rangeLabels[times.range].replace(/^Last /,'');
+  const arrow=(end,label,glyph)=>{
+    const icon=`<span aria-hidden="true">${glyph}</span>`;
+    if (end<1 || end>epoch()) {
+      return `<button type="button" class="history-arrow" aria-label="${label}" title="${label}" disabled>${icon}</button>`;
+    }
+    const href=query('/history',{range:times.range,...filters,end})+'#history-measurement';
+    return `<a class="button history-arrow" href="${h(href)}" aria-label="${label}" title="${label}">${icon}</a>`;
+  };
+  const window=times.anchor?`<p class="muted history-window">${h(stamp(times.from,ctx.config.zone))} – ${h(stamp(times.to,ctx.config.zone))}</p>`:'';
+  return `${window}<div class="history-chart-navigation">${arrow(times.to-duration,`Previous ${period}`,'←')}
+    <div class="history-chart-plot">${graph}</div>${arrow(times.to+duration,`Next ${period}`,'→')}</div>`;
+}
 export function history(ctx,params) {
   const times=timeRange(ctx,params);
   const eventsRequested=params.get('kind')==='events';
@@ -778,11 +800,12 @@ export function history(ctx,params) {
   const [title,unit]=metrics[kind][key];
   const names=apNames(ctx.store),devices=ctx.store.devices();
   if (ctx.config.firewall.host) names.set(ctx.config.firewall.host,ctx.config.firewall.name);
+  if (ap && !names.has(ap)) names.set(ap,ap);
   const subjectChoices=new Set(ctx.store.subjects(kind,times.from,times.to).map(row=>row.subject));
+  if (target) subjectChoices.add(target);
   let edit='';
   if (kind==='probe') {
     for (const probe of ctx.config.probes) subjectChoices.add(probe.label);
-    if (target) subjectChoices.add(target);
     if (ctx.config.probes.some(probe=>probe.label===target)) {
       edit=link(probeEditUrl(target,params),'Edit probe','button');
     }
@@ -803,11 +826,11 @@ ${section(eventsRequested?'Connection and system events':title,`<form class="fil
   <label>Band<select name="band">${['','2.4 GHz','5 GHz','Ethernet'].map(b=>option(b,b||'All bands',band)).join('')}</select></label>`}
   <button type="submit">Apply filters</button></form>
   ${times.error?`<p class="form-message" role="alert">${h(times.error)}</p>`:''}
-  ${eventsRequested?showEvents(ctx,ctx.store.eventList(times.from,times.to,500)):chart(ctx,{rows,from:times.from,to:times.to,unit,title,markers,
+  ${eventsRequested?showEvents(ctx,ctx.store.eventList(times.from,times.to,500)):historyChart(ctx,times,{kind,metric:key,subject:useTarget,ap,band},{rows,unit,title,markers,
     min:key==='busy'||key==='loss'?0:undefined,max:key==='busy'||key==='loss'?100:undefined,summary:tierInfo,
     duration:kind==='client'&&key==='age',showRange:true,
     gap:times.range==='1y'?7200:times.range==='90d'?1200:freshAge(ctx,kind,65)})}
-  <div class="panel-link">${link(query('/storage',{range:times.range,from:timeField(times.from,ctx.config.zone),to:timeField(times.to,ctx.config.zone)}),'Export data in this range','text-link')}</div>`)}
+  <div class="panel-link">${link(query('/storage',{range:times.range,end:times.anchor,from:timeField(times.from,ctx.config.zone),to:timeField(times.to,ctx.config.zone)}),'Export data in this range','text-link')}</div>`,'','history-measurement')}
 ${eventsRequested?'':section('Recent network events',showEvents(ctx,ctx.store.eventList(times.from,times.to,500)
   .filter(e=>gatewayEvent(e)||isDhcpEvent(e)||['roam','band-change','channel-change','dfs','backhaul-gap','backhaul-reconnect','radio-reset'].includes(e.type)).slice(0,40)))}`);
 }
@@ -931,7 +954,7 @@ ${content}`);
 }
 export function storage(ctx,params) {
   const t=timeRange(ctx,params,'24h');
-  const values={range:t.range,from:timeField(t.from,ctx.config.zone),to:timeField(t.to,ctx.config.zone)};
+  const values={range:t.range,end:t.anchor,from:timeField(t.from,ctx.config.zone),to:timeField(t.to,ctx.config.zone)};
   const list=ctx.store.captures(t.from,t.to);
   return layout(ctx,'Storage','storage',`${top('Storage and exports','Download telemetry, inspect raw diagnostics, or back up the SQLite database.')}
 <div class="dashboard-grid">

@@ -432,6 +432,32 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     })));
     const peakHistory=await client.page('/history?range=7d&kind=radio&metric=busy&ap=PEAK-FIXTURE');
     assert.match(peakHistory,/<line class="chart-range"[^>]*y1="15\.0" y2="190\.0"[^>]*Avg 40% · Low 0% · High 100%/);
+    const historyLink=(page,label)=>page.match(new RegExp(`class="button history-arrow" href="([^"]+)" aria-label="${label}"`))
+      ?.[1]?.replaceAll('&amp;','&');
+    for (const [range,label,step] of [['24h','24 hours',86400],['7d','7 days',604800]]) {
+      const filters='kind=radio&metric=busy&subject=wl0&ap=DEMO-MAIN&band=2.4+GHz';
+      const latest=await client.page(`/history?range=${range}&${filters}`);
+      assert.match(latest,new RegExp(`aria-label="Next ${label}"[^>]* disabled`));
+      const earlier=historyLink(latest,`Previous ${label}`);
+      assert.ok(earlier);
+      const params=new URL(earlier,'http://localhost').searchParams;
+      const anchored=Number(params.get('end'));
+      assert.ok(Math.abs(epoch()-step-anchored)<10);
+      assert.deepEqual([...params.keys()],['range','kind','metric','subject','ap','band','end']);
+      for (const [key,value] of new URLSearchParams(filters)) assert.equal(params.get(key),value);
+      const paged=await client.page(earlier.split('#')[0]);
+      assert.match(paged,new RegExp(`name="end" value="${anchored}"`));
+      assert.match(paged,new RegExp(`/storage\\?range=${range}&amp;end=${anchored}`));
+      for (const [direction,delta] of [['Previous',-step],['Next',step]]) {
+        const arrow=new URL(historyLink(paged,`${direction} ${label}`),'http://localhost');
+        assert.equal(Number(arrow.searchParams.get('end')),anchored+delta);
+        assert.equal(arrow.searchParams.get('range'),range);
+      }
+    }
+    const now=epoch();
+    const custom=new URLSearchParams({range:'custom',from:timeField(now-3600,config.zone),to:timeField(now,config.zone)});
+    assert.doesNotMatch(await client.page('/history?'+custom),/history-arrow/);
+    assert.doesNotMatch(await client.page('/history?range=24h&kind=events'),/history-arrow/);
     assert.match(home,/<time class="observation-time" datetime="[^"]+Z">/);
     assert.match(home,/<a href="#recent-observations">Needs attention<\/a>/);
     const recent=home.match(/<section[^>]* id="recent-observations"[^>]*><h2>Recent observations<\/h2>([\s\S]*?)<\/section>/)?.[1];

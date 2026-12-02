@@ -73,6 +73,10 @@ meter.meter::-moz-meter-bar{background:#188468}
 .panel-link{margin-top:.9rem}
 .chart{margin:.65rem 0 .15rem}
 .chart-body{width:100%;overflow-x:auto}
+.history-chart-navigation{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:.45rem}
+.history-arrow{width:44px;padding:.35rem;font-size:1.25rem}
+.history-arrow:disabled{opacity:.45;cursor:default;background:var(--surface)}
+.history-window{margin:.7rem 0 0}
 .chart svg{display:block;min-width:440px;width:100%;height:auto;overflow:visible}
 .chart svg text{font-family:inherit;font-size:12.5px;fill:#456057}
 .gridline{stroke:#dce8df;stroke-width:1}
