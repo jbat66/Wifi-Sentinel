@@ -44,7 +44,7 @@ export const probeHistoryUrl=(subject,params,saved)=>query('/history',
   {kind:'probe',subject,...probeHistoryFilters(params),saved:saved?'yes':undefined});
 const detailUrl=mac=>`/clients/${encodeURIComponent(mac)}`;
 const incidentUrl=id=>`/incidents/${id}`;
-const tierInfo = 'Older data uses stored averages. Missing measurements appear as gaps.';
+const tierInfo = 'Missing measurements appear as gaps.';
 const sourceLabel=kind=>({firewall:'pfSense system',firewallVitals:'pfSense resources',firewallInterface:'pfSense traffic',
   firewallLink:'pfSense link state',firewallDisk:'pfSense disk',gateway:'pfSense gateways'})[kind]
   ?? kind[0].toUpperCase()+kind.slice(1);
@@ -255,11 +255,15 @@ function stat(label,value,caption,style='',href='') {
 }
 const palette=['#087d69','#5167bd','#b75934','#147f9c','#873d7b','#667d25','#9a7018','#647084'];
 const seriesKey = row => `${row.subject}|${row.ap}|${row.band}`;
-function chart(ctx,{rows,from,to,unit='',title,markers=[],summary='',gap=50,min,max,duration=false,signalDirection=false}) {
+function chart(ctx,{rows,from,to,unit='',title,markers=[],summary='',gap=50,min,max,duration=false,signalDirection=false,showRange=false}) {
   if (!rows.length && !markers.length) return `<div class="chart-empty">${empty('No measurements in this time range.')}</div>`;
-  const all = rows.map(r=>r.y);
-  const floor=min ?? (all.length?Math.min(...all):0);
-  const ceiling=max ?? (all.length?Math.max(...all):1);
+  let lowest=Infinity,highest=-Infinity;
+  for (const row of rows) {
+    lowest=Math.min(lowest,showRange?row.lo ?? row.y:row.y);
+    highest=Math.max(highest,showRange?row.hi ?? row.y:row.y);
+  }
+  const floor=min ?? (rows.length?lowest:0);
+  const ceiling=max ?? (rows.length?highest:1);
   const pad=floor===ceiling?Math.max(Math.abs(floor)*.08,1):Math.max((ceiling-floor)*.08,.06);
   const lo=min ?? (duration?Math.max(0,floor-pad):floor-pad), hi=max ?? ceiling+pad;
   const formatValue=(value,places)=>duration?formatDuration(value):fmt(value,unit,places);
@@ -307,12 +311,23 @@ function chart(ctx,{rows,from,to,unit='',title,markers=[],summary='',gap=50,min,
       return group.length===1?`<circle cx="${x(group[0].x)}" cy="${y(group[0].y)}" r="3" fill="${color}"/>`
         :`<path d="${d}" fill="none" stroke="${color}" stroke-width="2.4" vector-effect="non-scaling-stroke"/>`;
     }).join('');
+    const ranges=[];
     const points=data.map(p=>{
+      const px=x(p.x).toFixed(1);
+      const hasRange=showRange && Number.isFinite(p.lo) && Number.isFinite(p.hi) && p.hi>p.lo;
       const value=formatValue(p.y,2);
-      return `<circle class="chart-point" cx="${x(p.x).toFixed(1)}" cy="${y(p.y).toFixed(1)}" r="5"
-        data-tip="${h(`${label(p)} · ${stamp(p.x,ctx.config.zone)} · ${value}`)}"><title>${h(value)}</title></circle>`;
+      const details=hasRange?`Avg ${value} · Low ${formatValue(p.lo,2)} · High ${formatValue(p.hi,2)}`:value;
+      const timestamp=stamp(p.x,ctx.config.zone);
+      const tip=h(`${label(p)} · ${hasRange?'Bucket starting ':''}${timestamp} · ${details}`);
+      if (hasRange) {
+        const high=y(p.hi).toFixed(1),low=y(p.lo).toFixed(1);
+        ranges.push(`<line class="chart-range" x1="${px}" x2="${px}" y1="${high}" y2="${low}" stroke="${color}"
+          vector-effect="non-scaling-stroke" data-tip="${tip}"><title>${h(details)}</title></line>`);
+      }
+      return `<circle class="chart-point" cx="${px}" cy="${y(p.y).toFixed(1)}" r="5"
+        data-tip="${tip}"><title>${h(details)}</title></circle>`;
     }).join('');
-    return {plots,points,name:label(data[0]),color};
+    return {plots,points,ranges:ranges.join(''),name:label(data[0])};
   });
   const relevant=markers.filter(m=>m.start<=to && (m.end ?? to)>=from).slice(0,24);
   const shade=relevant.map(m=>{
@@ -323,16 +338,17 @@ function chart(ctx,{rows,from,to,unit='',title,markers=[],summary='',gap=50,min,
     const pos=x(m.start);
     return `<a class="chart-marker" href="${incidentUrl(m.id)}" aria-label="Open incident ${m.id}"><title>${h(m.description || `Incident ${m.id}`)}</title>
       <line x1="${pos}" y1="${topY}" x2="${pos}" y2="${topY+height}" stroke="#b75031" stroke-dasharray="5 5"/>
-      <rect x="${pos-7}" y="${topY}" width="14" height="16" rx="3" fill="#b75031"/></a>`;
+      <rect x="${pos-7}" y="${showRange?1:topY}" width="14" height="${showRange?10:16}" rx="3" fill="#b75031"/></a>`;
   }).join('');
   const direction=signalDirection?`<text x="${right+10}" y="${topY+4}">Better</text>
     <text x="${right+10}" y="${topY+height+4}">Worse</text>`:'';
   const accessibleTitle=signalDirection?`${title}. Better signal at the top, worse signal at the bottom.`:title;
+  const hasRanges=brands.some(brand=>brand.ranges);
   return `<figure class="chart"><div class="chart-body"><svg viewBox="0 0 894 228" role="img" aria-label="${h(accessibleTitle)}">
-    ${ticks}${direction}${shade}${brands.map(b=>b.plots).join('')}${brands.map(b=>b.points).join('')}${marks}</svg></div>
+    ${ticks}${direction}${shade}${brands.map(b=>b.ranges).join('')}${brands.map(b=>b.plots).join('')}${brands.map(b=>b.points).join('')}${marks}</svg></div>
     <figcaption>${brands.map((b,i)=>`<span><i class="swatch swatch-${i}"></i>${h(b.name)}</span>`).join('')}
     ${relevant.length?'<span><i class="swatch incident-swatch"></i>Incident</span>':''}</figcaption>
-    ${summary?`<p class="muted chart-note">${h(summary)}</p>`:''}</figure>`;
+    ${summary || hasRanges?`<p class="muted chart-note">${hasRanges?'The line shows the average. Vertical marks show the recorded low and high for each time bucket. ':''}${h(summary)}</p>`:''}</figure>`;
 }
 function getSeries(ctx,kind,key,from,to,filters={},raw=false) {
   return ctx.store.series(kind,key,from,to,filters,ctx.config.retention,raw);
@@ -788,7 +804,8 @@ ${section(eventsRequested?'Connection and system events':title,`<form class="fil
   <button type="submit">Apply filters</button></form>
   ${times.error?`<p class="form-message" role="alert">${h(times.error)}</p>`:''}
   ${eventsRequested?showEvents(ctx,ctx.store.eventList(times.from,times.to,500)):chart(ctx,{rows,from:times.from,to:times.to,unit,title,markers,
-    min:key==='busy'||key==='loss'?0:undefined,max:key==='busy'||key==='loss'?100:undefined,summary:tierInfo,duration:kind==='client'&&key==='age',
+    min:key==='busy'||key==='loss'?0:undefined,max:key==='busy'||key==='loss'?100:undefined,summary:tierInfo,
+    duration:kind==='client'&&key==='age',showRange:true,
     gap:times.range==='1y'?7200:times.range==='90d'?1200:freshAge(ctx,kind,65)})}
   <div class="panel-link">${link(query('/storage',{range:times.range,from:timeField(times.from,ctx.config.zone),to:timeField(times.to,ctx.config.zone)}),'Export data in this range','text-link')}</div>`)}
 ${eventsRequested?'':section('Recent network events',showEvents(ctx,ctx.store.eventList(times.from,times.to,500)

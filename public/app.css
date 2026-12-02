@@ -79,6 +79,8 @@ meter.meter::-moz-meter-bar{background:#188468}
 .chart figcaption{display:flex;gap:.45rem 1.1rem;flex-wrap:wrap;padding:.05rem .25rem .25rem;color:var(--muted);font-size:.875rem}
 .chart figcaption span{display:inline-flex;align-items:center;gap:.4rem}
 .chart-point{fill:transparent;stroke:transparent;pointer-events:all}
+.chart-range{stroke-width:1.5;stroke-opacity:.48}
+.chart-range:hover{stroke-opacity:1;stroke-width:3}
 .chart-point:hover{fill:#fff;stroke:var(--accent);stroke-width:1.5}
 .chart-marker{cursor:pointer}
 .chart-marker:hover rect,.chart-marker:focus-visible rect{fill:#85341c}

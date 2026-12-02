@@ -235,9 +235,10 @@ export class Store {
     const rawStart = Math.max(from, recentSince);
     if (rawStart <= to) {
       segments.push(...this.db.prepare(`SELECT CAST(ts/? AS INTEGER)*? AS x,subject,ap,band,sum(json_extract(values_json,?)) AS total,
-        count(json_extract(values_json,?)) AS n FROM samples WHERE kind=? AND ts BETWEEN ? AND ?
+        count(json_extract(values_json,?)) AS n,min(json_extract(values_json,?)) AS lo,
+        max(json_extract(values_json,?)) AS hi FROM samples WHERE kind=? AND ts BETWEEN ? AND ?
         ${conditions} GROUP BY x,subject,ap,band HAVING n>0`)
-        .all(bucket,bucket,rawPath,rawPath,kind,rawStart,to,...identity));
+        .all(bucket,bucket,rawPath,rawPath,rawPath,rawPath,kind,rawStart,to,...identity));
     }
     if (!useRaw) {
       const boundaries = [
@@ -250,10 +251,11 @@ export class Store {
         if (left > right) continue;
         const stride = Math.max(step, bucket);
         segments.push(...this.db.prepare(`SELECT CAST(ts/? AS INTEGER)*? AS x,subject,ap,band,
-          sum(json_extract(stats,?)) AS total,sum(json_extract(stats,?)) AS n
+          sum(json_extract(stats,?)) AS total,sum(json_extract(stats,?)) AS n,
+          min(json_extract(stats,?)) AS lo,max(json_extract(stats,?)) AS hi
           FROM rollup WHERE resolution=? AND kind=? AND ts BETWEEN ? AND ? ${conditions}
           GROUP BY x,subject,ap,band HAVING n>0`)
-          .all(stride,stride,`${rawPath}[0]`,`${rawPath}[1]`,step,kind,left,right,...identity));
+          .all(stride,stride,`${rawPath}[0]`,`${rawPath}[1]`,`${rawPath}[2]`,`${rawPath}[3]`,step,kind,left,right,...identity));
       }
     }
     return segments.map(row => ({...row,x:Math.max(from,row.x), y:row.total/row.n}))

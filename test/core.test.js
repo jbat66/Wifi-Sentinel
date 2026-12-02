@@ -362,6 +362,21 @@ test('rolls up weighted metrics and keeps an old incident through raw retention'
   } finally {store.close();}
 });
 
+test('history keeps minima and maxima from raw samples and retained rollups',()=>{
+  const store=new Store(':memory:');
+  const config=settings({retention:{raw:1,minute:2,fiveMinute:3,hour:4}});
+  const now=1800000000,from=now-172200;
+  const sample=(ts,busy)=>({ts,kind:'radio',subject:'wl0',ap:'main',band:'2.4 GHz',values:{busy}});
+  try {
+    store.record([sample(from,0),sample(from+10,100),sample(from+20,20),
+      sample(now-600,0),sample(now-590,100),sample(now-580,20)]);
+    store.maintain(config,now);
+    assert.equal(store.raw(from,from+100).length,0);
+    const points=store.series('radio','busy',from,now,{band:'2.4 GHz'},config.retention,false,now);
+    assert.deepEqual(points.map(({lo,y,hi,n})=>[lo,y,hi,n]),[[0,40,100,3],[0,40,100,3]]);
+  } finally {store.close();}
+});
+
 test('incident analysis keeps comparison boundaries and excludes overlapping incidents from the baseline',()=>{
   const store=new Store(':memory:');
   const now=epoch(), start=now-600;
@@ -410,6 +425,13 @@ test('authenticated browser reporting, edit, resolution, history, exports, and b
     assert.match(home,/<table class="collection-table">[\s\S]*?class="pill good">Current<\/span>/);
     assert.match(home,/href="\/clients\?band=2\.4\+GHz&amp;attached=yes"[^>]*>3 clients<\/a>/);
     assert.match(home,/href="\/clients\?band=5\+GHz&amp;attached=yes"[^>]*>1 client<\/a>/);
+    const historyBucket=Math.ceil(7*86400/260);
+    const historyPeak=Math.floor((epoch()-2000)/historyBucket)*historyBucket;
+    app.ctx.store.record([0,100,20].map((busy,index)=>({
+      ts:historyPeak+index,kind:'radio',subject:'wl0',ap:'PEAK-FIXTURE',band:'2.4 GHz',values:{busy},
+    })));
+    const peakHistory=await client.page('/history?range=7d&kind=radio&metric=busy&ap=PEAK-FIXTURE');
+    assert.match(peakHistory,/<line class="chart-range"[^>]*y1="15\.0" y2="190\.0"[^>]*Avg 40% · Low 0% · High 100%/);
     assert.match(home,/<time class="observation-time" datetime="[^"]+Z">/);
     assert.match(home,/<a href="#recent-observations">Needs attention<\/a>/);
     const recent=home.match(/<section[^>]* id="recent-observations"[^>]*><h2>Recent observations<\/h2>([\s\S]*?)<\/section>/)?.[1];
